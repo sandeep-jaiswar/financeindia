@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1](https://github.com/sandeep-jaiswar/financeindia/compare/v0.3.0...v0.3.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* address CodeRabbit review findings ([c4d3943](https://github.com/sandeep-jaiswar/financeindia/commit/c4d3943a10897dd74b7291ab9374522c5bf20ad9))
+* harden correctness, determinism, and CI ([bb3958b](https://github.com/sandeep-jaiswar/financeindia/commit/bb3958b54a6c61a3e5cd8eb9e54eb66cbeb0075e))
+* harden retries periods and archive writes ([935bc3e](https://github.com/sandeep-jaiswar/financeindia/commit/935bc3e170115c212d2cc03e549d28a72b6f7d77))
+* validate parsed values and date ranges ([250df2e](https://github.com/sandeep-jaiswar/financeindia/commit/250df2eaa7f259ba1a7a7872c32cd74fe26440b8))
+
 ## [0.3.0](https://github.com/sandeep-jaiswar/financeindia/compare/v0.2.5...v0.3.0) (2026-11-01)
 
 
