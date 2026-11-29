@@ -112,7 +112,9 @@ fn parse_xbrl_xml(xml_str: &str) -> FinanceResult<Bytes> {
                     .to_string();
                 let mut attrs = BTreeMap::new();
                 for attr in e.attributes() {
-                    let attr = attr.map_err(FinanceError::Xml)?;
+                    let attr = attr.map_err(|e| {
+                        FinanceError::Runtime(format!("Invalid XML attribute: {}", e))
+                    })?;
                     let key = std::str::from_utf8(attr.key.as_ref())
                         .map_err(|e| {
                             FinanceError::Runtime(format!("Invalid XML attribute name: {}", e))

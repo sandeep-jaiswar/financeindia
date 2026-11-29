@@ -2,7 +2,7 @@ use crate::error::FinanceError;
 use pyo3::prelude::*;
 use reqwest::Client;
 use std::env;
-use std::fs::{File, symlink_metadata};
+use std::fs::{OpenOptions, symlink_metadata};
 use std::io::Write;
 use std::path::{Component, Path};
 use std::sync::Arc;
@@ -86,7 +86,13 @@ impl BhavArchive {
                     })?;
                     let final_path = canonical_parent.join(file_name);
 
-                    let file = File::create(&final_path).map_err(FinanceError::Io)?;
+                    // Do not truncate an existing archive. `create_new` also
+                    // closes the validation/write race for symlink targets.
+                    let file = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&final_path)
+                        .map_err(FinanceError::Io)?;
                     let mut zip = zip::ZipWriter::new(file);
                     let options: FileOptions<'_, '_, ()> = FileOptions::default()
                         .compression_method(zip::CompressionMethod::Stored)

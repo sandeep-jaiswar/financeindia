@@ -111,10 +111,12 @@ pub fn validate_string_param(value: &str, param_name: &str, max_len: usize) -> F
 /// Validates that a financial period is in expected format (e.g., "Q1", "FY").
 pub fn validate_period(period: &str) -> FinanceResult<()> {
     validate_string_param(period, "period", 10)?;
-    let upper = period.to_uppercase();
-    if !(upper.starts_with("Q") || upper.starts_with("FY") || upper.starts_with("YE")) {
+    let upper = period.trim().to_uppercase();
+    let valid_quarter = matches!(upper.as_str(), "Q1" | "Q2" | "Q3" | "Q4");
+    let valid_named = matches!(upper.as_str(), "FY" | "YE" | "ANNUAL" | "QUARTERLY");
+    if !(valid_quarter || valid_named) {
         return Err(FinanceError::Validation(format!(
-            "Invalid period '{}'. Use Q1-Q4, FY, or YE.",
+            "Invalid period '{}'. Use Q1-Q4, FY, YE, Annual, or Quarterly.",
             period
         )));
     }
@@ -292,10 +294,12 @@ pub async fn fetch_bytes(
             }
             Err(e) => {
                 last_error = format!("Network error for {} on attempt {}: {}", url, attempt, e);
-                if e.is_timeout() {
-                    return Err(FinanceError::Network(format!("Connection timeout: {}", e)));
-                } else if e.is_connect() {
-                    return Err(FinanceError::Network(format!("Connection refused: {}", e)));
+                if e.is_timeout() || e.is_connect() {
+                    // Transient connection failures are retried using the same
+                    // bounded backoff as retryable 5xx responses.
+                    sleep(with_jitter(delay)).await;
+                    delay = (delay * 2).min(MAX_BACKOFF);
+                    continue;
                 }
                 sleep(with_jitter(delay)).await;
                 delay = (delay * 2).min(MAX_BACKOFF);
