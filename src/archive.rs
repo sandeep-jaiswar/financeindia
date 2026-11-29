@@ -2,7 +2,7 @@ use crate::error::FinanceError;
 use pyo3::prelude::*;
 use reqwest::Client;
 use std::env;
-use std::fs::{File, symlink_metadata};
+use std::fs::{OpenOptions, symlink_metadata};
 use std::io::Write;
 use std::path::{Component, Path};
 use std::sync::Arc;
@@ -13,6 +13,29 @@ use zip::write::FileOptions;
 #[pyclass]
 pub struct BhavArchive {
     client: Client,
+}
+
+struct ArchiveCleanup {
+    path: std::path::PathBuf,
+    keep: bool,
+}
+
+impl ArchiveCleanup {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self { path, keep: false }
+    }
+
+    fn keep(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for ArchiveCleanup {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 #[pymethods]
@@ -86,7 +109,14 @@ impl BhavArchive {
                     })?;
                     let final_path = canonical_parent.join(file_name);
 
-                    let file = File::create(&final_path).map_err(FinanceError::Io)?;
+                    // Do not truncate an existing archive. `create_new` also
+                    // closes the validation/write race for symlink targets.
+                    let file = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&final_path)
+                        .map_err(FinanceError::Io)?;
+                    let mut cleanup = ArchiveCleanup::new(final_path.clone());
                     let mut zip = zip::ZipWriter::new(file);
                     let options: FileOptions<'_, '_, ()> = FileOptions::default()
                         .compression_method(zip::CompressionMethod::Stored)
@@ -138,9 +168,11 @@ impl BhavArchive {
                         .map_err(|e| FinanceError::Runtime(e.to_string()))?;
 
                     if success_count == 0 {
-                        let _ = std::fs::remove_file(path).map_err(|e| {
+                        let _ = std::fs::remove_file(&final_path).map_err(|e| {
                             log::error!("Failed to remove empty archive at {}: {}", output_path, e);
                         });
+                    } else {
+                        cleanup.keep();
                     }
 
                     Ok::<_, FinanceError>((success_count, failed_dates))

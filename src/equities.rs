@@ -1,4 +1,6 @@
-use crate::common::{fetch_bytes, parse_date_robust, read_first_text_file_from_zip};
+use crate::common::{
+    fetch_bytes, parse_date_range, parse_date_robust, read_first_text_file_from_zip,
+};
 use crate::error::{FinanceError, FinanceResult};
 use bytes::Bytes;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -14,8 +16,7 @@ async fn fetch_deal_data(
     from_date: &str,
     to_date: &str,
 ) -> FinanceResult<Bytes> {
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let url = format!(
         "https://www.nseindia.com/api/historicalOR/bulk-block-short-deals?optionType={}&from={}&to={}&csv=true",
         option_type,
@@ -51,8 +52,7 @@ pub async fn price_volume_data(
     to_date: &str,
 ) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(symbol, "symbol", 20)?;
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let encoded_symbol = utf8_percent_encode(symbol, NON_ALPHANUMERIC).to_string();
     let url = format!(
         "https://www.nseindia.com/api/historicalOR/generateSecurityWiseHistoricalData?from={}&to={}&symbol={}&type=priceVolume&series=ALL&csv=true",
@@ -185,8 +185,7 @@ pub async fn deliverable_position_data(
     to_date: &str,
 ) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(symbol, "symbol", 20)?;
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let encoded_symbol = utf8_percent_encode(symbol, NON_ALPHANUMERIC).to_string();
     let url = format!(
         "https://www.nseindia.com/api/historicalOR/generateSecurityWiseHistoricalData?from={}&to={}&symbol={}&type=deliverable&series=ALL&csv=true",
