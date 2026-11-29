@@ -23,7 +23,9 @@ permissions:
 jobs:
   quality:
     name: Rust and offline Python checks
-    runs-on: ubuntu-latest
+    # Keep this aligned with the existing build matrix. Python 3.12.7 is
+    # available on Ubuntu 22.04 but not on the newer ubuntu-latest image.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
