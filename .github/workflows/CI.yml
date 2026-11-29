@@ -31,8 +31,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12.7"
+      - name: Create virtual environment
+        run: python -m venv .venv
       - name: Install test tools
-        run: python -m pip install --upgrade maturin pytest
+        run: .venv/bin/python -m pip install --upgrade maturin pytest
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Run Rust lints
@@ -40,9 +42,9 @@ jobs:
       - name: Run Rust tests
         run: cargo test --all-targets
       - name: Build development extension
-        run: maturin develop
+        run: .venv/bin/python -m maturin develop
       - name: Run offline Python tests
-        run: python -m pytest -q tests/test_stub.py
+        run: .venv/bin/python -m pytest -q tests/test_stub.py
 
   linux:
     runs-on: ${{ matrix.platform.runner }}

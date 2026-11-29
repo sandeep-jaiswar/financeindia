@@ -151,7 +151,14 @@ fn parse_xbrl_xml(xml_str: &str) -> FinanceResult<Bytes> {
             Ok(Event::End(_)) => {
                 tag_stack.pop();
             }
-            Ok(Event::Eof) => break,
+            Ok(Event::Eof) => {
+                if tag_stack.is_empty() {
+                    break;
+                }
+                return Err(FinanceError::Runtime(
+                    "Truncated XBRL document: unclosed XML elements remain".to_string(),
+                ));
+            }
             Err(e) => return Err(FinanceError::Xml(e)),
             _ => (),
         }
@@ -250,5 +257,11 @@ mod tests {
                 "grandchild": [{"value": "42", "attrs": {"unitRef": "units"}}]
             })
         );
+    }
+
+    #[test]
+    fn truncated_xml_is_rejected() {
+        assert!(parse_xbrl_xml("<root><fact>42</fact>").is_err());
+        assert!(parse_xbrl_xml("<root><fact>42</fact></root>").is_ok());
     }
 }

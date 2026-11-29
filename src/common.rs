@@ -201,6 +201,7 @@ pub async fn fetch_bytes(
     referer: Option<&str>,
 ) -> FinanceResult<Bytes> {
     let mut last_error = String::new();
+    let mut last_failure_was_network = false;
     let mut delay = Duration::from_millis(500);
 
     for attempt in 1..=MAX_RETRIES {
@@ -211,6 +212,7 @@ pub async fn fetch_bytes(
 
         match rb.send().await {
             Ok(resp) => {
+                last_failure_was_network = false;
                 // Honor Retry-After instead of discarding it.
                 if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
                     return Err(error::rate_limited_error(retry_after_secs(&resp)));
@@ -257,6 +259,7 @@ pub async fn fetch_bytes(
                         }
 
                         if let Some(e) = stream_error {
+                            last_failure_was_network = false;
                             last_error = format!(
                                 "Error reading body from {} on attempt {}: {}",
                                 url, attempt, e
@@ -294,7 +297,8 @@ pub async fn fetch_bytes(
             }
             Err(e) => {
                 last_error = format!("Network error for {} on attempt {}: {}", url, attempt, e);
-                if e.is_timeout() || e.is_connect() {
+                last_failure_was_network = e.is_timeout() || e.is_connect();
+                if last_failure_was_network {
                     // Transient connection failures are retried using the same
                     // bounded backoff as retryable 5xx responses.
                     sleep(with_jitter(delay)).await;
@@ -307,10 +311,15 @@ pub async fn fetch_bytes(
         }
     }
 
-    Err(FinanceError::Runtime(format!(
+    let message = format!(
         "Failed to fetch data from {} after {} attempts. Last error: {}",
         url, MAX_RETRIES, last_error
-    )))
+    );
+    if last_failure_was_network {
+        Err(FinanceError::Network(message))
+    } else {
+        Err(FinanceError::Runtime(message))
+    }
 }
 
 pub fn parse_json_value(bytes: &[u8]) -> FinanceResult<serde_json::Value> {
@@ -447,23 +456,65 @@ fn parse_csv_i64_opt(field: Option<&str>, column: &str) -> FinanceResult<Option<
             return Ok(Some(value));
         }
 
-        let value = cleaned.parse::<f64>().map_err(|_| {
+        let (integer, fraction) = cleaned.split_once('.').ok_or_else(|| {
             FinanceError::Runtime(format!(
                 "Invalid integer value in {}: {:?}",
                 column, cleaned
             ))
         })?;
-        if !value.is_finite()
-            || value.fract() != 0.0
-            || value < i64::MIN as f64
-            || value > i64::MAX as f64
-        {
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
             return Err(FinanceError::Runtime(format!(
                 "Invalid integer value in {}: {:?}",
                 column, cleaned
             )));
         }
-        Ok(Some(value as i64))
+
+        let (negative, digits) = match integer.strip_prefix('-') {
+            Some(value) => (true, value),
+            None => (false, integer.strip_prefix('+').unwrap_or(integer)),
+        };
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(FinanceError::Runtime(format!(
+                "Invalid integer value in {}: {:?}",
+                column, cleaned
+            )));
+        }
+
+        let normalized = digits.trim_start_matches('0');
+        let normalized = if normalized.is_empty() {
+            "0"
+        } else {
+            normalized
+        };
+        let limit = if negative {
+            "9223372036854775808"
+        } else {
+            "9223372036854775807"
+        };
+        if normalized.len() > limit.len() || (normalized.len() == limit.len() && normalized > limit)
+        {
+            return Err(FinanceError::Runtime(format!(
+                "Integer value in {} is out of range: {:?}",
+                column, cleaned
+            )));
+        }
+
+        let magnitude = normalized.parse::<u64>().map_err(|_| {
+            FinanceError::Runtime(format!(
+                "Invalid integer value in {}: {:?}",
+                column, cleaned
+            ))
+        })?;
+        let value = if negative {
+            if magnitude == 9_223_372_036_854_775_808 {
+                i64::MIN
+            } else {
+                -(magnitude as i64)
+            }
+        } else {
+            magnitude as i64
+        };
+        Ok(Some(value))
     }
 }
 
@@ -701,6 +752,15 @@ mod tests {
             Some(1234567)
         );
         assert!(parse_csv_i64_opt(Some("123.5"), "value").is_err());
+        assert_eq!(
+            parse_csv_i64_opt(Some("9007199254740993.0"), "value").unwrap(),
+            Some(9007199254740993)
+        );
+        assert!(parse_csv_i64_opt(Some("9223372036854775808.0"), "value").is_err());
+        assert_eq!(
+            parse_csv_i64_opt(Some("-9223372036854775808.0"), "value").unwrap(),
+            Some(i64::MIN)
+        );
     }
 
     #[test]
