@@ -1,11 +1,11 @@
-use crate::common::{fetch_bytes, parse_date_robust};
+use crate::common::{fetch_bytes, parse_date_range};
 use crate::error::{FinanceError, FinanceResult};
 use bytes::Bytes;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use reqwest::Client;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// Fetches financial results metadata for a security.
 pub async fn financial_results(
@@ -17,8 +17,7 @@ pub async fn financial_results(
 ) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(symbol, "symbol", 20)?;
     crate::common::validate_period(period)?;
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let encoded_symbol = percent_encode(symbol.as_bytes(), NON_ALPHANUMERIC).to_string();
     let encoded_period = percent_encode(period.as_bytes(), NON_ALPHANUMERIC).to_string();
     let url = format!(
@@ -89,21 +88,37 @@ fn parse_xbrl_xml(xml_str: &str) -> FinanceResult<Bytes> {
     reader.config_mut().trim_text(true);
     reader.config_mut().expand_empty_elements = true;
 
-    let mut results: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+    // Stable key ordering makes serialized output deterministic for snapshots
+    // and cache keys.
+    let mut results: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
     let mut buf = Vec::new();
     // Keep each element's tag and attributes together across nested elements.
-    let mut tag_stack: Vec<(String, HashMap<String, String>)> = Vec::new();
+    let mut tag_stack: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let mut element_count = 0usize;
+    const MAX_XML_ELEMENTS: usize = 1_000_000;
 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
+                element_count += 1;
+                if element_count > MAX_XML_ELEMENTS {
+                    return Err(FinanceError::Runtime(format!(
+                        "XBRL document exceeds {} XML elements",
+                        MAX_XML_ELEMENTS
+                    )));
+                }
                 let name = std::str::from_utf8(e.local_name().as_ref())
-                    .unwrap_or("")
+                    .map_err(|e| FinanceError::Runtime(format!("Invalid XML tag name: {}", e)))?
                     .to_string();
-                let mut attrs = HashMap::new();
-                for attr in e.attributes().flatten() {
+                let mut attrs = BTreeMap::new();
+                for attr in e.attributes() {
+                    let attr = attr.map_err(|e| {
+                        FinanceError::Runtime(format!("Invalid XML attribute: {}", e))
+                    })?;
                     let key = std::str::from_utf8(attr.key.as_ref())
-                        .unwrap_or("")
+                        .map_err(|e| {
+                            FinanceError::Runtime(format!("Invalid XML attribute name: {}", e))
+                        })?
                         .to_string();
                     let value = String::from_utf8_lossy(&attr.value).into_owned();
                     attrs.insert(key, value);
@@ -112,33 +127,38 @@ fn parse_xbrl_xml(xml_str: &str) -> FinanceResult<Bytes> {
             }
             Ok(Event::Text(e)) => {
                 if let Some((tag, attrs)) = tag_stack.last() {
-                    if let Ok(unescaped) = e.unescape() {
-                        let text = unescaped.trim().to_string();
-                        if !text.is_empty() {
-                            let mut fact = serde_json::Map::new();
-                            fact.insert("value".to_string(), serde_json::Value::String(text));
-                            if !attrs.is_empty() {
-                                let attrs_value = serde_json::to_value(attrs).map_err(|e| {
-                                    FinanceError::Runtime(format!(
-                                        "Attribute serialisation error: {}",
-                                        e
-                                    ))
-                                })?;
-                                fact.insert("attrs".to_string(), attrs_value);
-                            }
-                            results
-                                .entry(tag.clone())
-                                .or_default()
-                                .push(serde_json::Value::Object(fact));
+                    let unescaped = e.unescape().map_err(FinanceError::Xml)?;
+                    let text = unescaped.trim().to_string();
+                    if !text.is_empty() {
+                        let mut fact = serde_json::Map::new();
+                        fact.insert("value".to_string(), serde_json::Value::String(text));
+                        if !attrs.is_empty() {
+                            let attrs_value = serde_json::to_value(attrs).map_err(|e| {
+                                FinanceError::Runtime(format!(
+                                    "Attribute serialisation error: {}",
+                                    e
+                                ))
+                            })?;
+                            fact.insert("attrs".to_string(), attrs_value);
                         }
+                        results
+                            .entry(tag.clone())
+                            .or_default()
+                            .push(serde_json::Value::Object(fact));
                     }
-                    // Malformed/escaped text is silently skipped.
                 }
             }
             Ok(Event::End(_)) => {
                 tag_stack.pop();
             }
-            Ok(Event::Eof) => break,
+            Ok(Event::Eof) => {
+                if tag_stack.is_empty() {
+                    break;
+                }
+                return Err(FinanceError::Runtime(
+                    "Truncated XBRL document: unclosed XML elements remain".to_string(),
+                ));
+            }
             Err(e) => return Err(FinanceError::Xml(e)),
             _ => (),
         }
@@ -156,8 +176,7 @@ pub async fn insider_trades(
     from_date: &str,
     to_date: &str,
 ) -> FinanceResult<Bytes> {
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let url = format!(
         "https://www.nseindia.com/api/corporates-pit?index=equities&from_date={}&to_date={}",
         from.format(crate::common::NSE_DATE_FMT),
@@ -238,5 +257,11 @@ mod tests {
                 "grandchild": [{"value": "42", "attrs": {"unitRef": "units"}}]
             })
         );
+    }
+
+    #[test]
+    fn truncated_xml_is_rejected() {
+        assert!(parse_xbrl_xml("<root><fact>42</fact>").is_err());
+        assert!(parse_xbrl_xml("<root><fact>42</fact></root>").is_ok());
     }
 }

@@ -111,10 +111,12 @@ pub fn validate_string_param(value: &str, param_name: &str, max_len: usize) -> F
 /// Validates that a financial period is in expected format (e.g., "Q1", "FY").
 pub fn validate_period(period: &str) -> FinanceResult<()> {
     validate_string_param(period, "period", 10)?;
-    let upper = period.to_uppercase();
-    if !(upper.starts_with("Q") || upper.starts_with("FY") || upper.starts_with("YE")) {
+    let upper = period.trim().to_uppercase();
+    let valid_quarter = matches!(upper.as_str(), "Q1" | "Q2" | "Q3" | "Q4");
+    let valid_named = matches!(upper.as_str(), "FY" | "YE" | "ANNUAL" | "QUARTERLY");
+    if !(valid_quarter || valid_named) {
         return Err(FinanceError::Validation(format!(
-            "Invalid period '{}'. Use Q1-Q4, FY, or YE.",
+            "Invalid period '{}'. Use Q1-Q4, FY, YE, Annual, or Quarterly.",
             period
         )));
     }
@@ -143,6 +145,22 @@ pub fn parse_date_robust(date: &str) -> FinanceResult<NaiveDate> {
         "Invalid date format: '{}'. Supported formats include DD-MM-YYYY, YYYY-MM-DD, DD-Mon-YYYY.",
         date
     )))
+}
+
+/// Parses and validates an inclusive date range used by historical endpoints.
+///
+/// Keeping this check centralized prevents endpoints from silently accepting a
+/// reversed range and gives callers one consistent validation error.
+pub fn parse_date_range(from_date: &str, to_date: &str) -> FinanceResult<(NaiveDate, NaiveDate)> {
+    let from = parse_date_robust(from_date)?;
+    let to = parse_date_robust(to_date)?;
+    if from > to {
+        return Err(FinanceError::Validation(format!(
+            "from_date ({}) must not be after to_date ({})",
+            from_date, to_date
+        )));
+    }
+    Ok((from, to))
 }
 
 /// Adds 0..=20% randomized jitter to a delay so concurrent retries don't
@@ -183,6 +201,7 @@ pub async fn fetch_bytes(
     referer: Option<&str>,
 ) -> FinanceResult<Bytes> {
     let mut last_error = String::new();
+    let mut last_failure_was_network = false;
     let mut delay = Duration::from_millis(500);
 
     for attempt in 1..=MAX_RETRIES {
@@ -193,6 +212,7 @@ pub async fn fetch_bytes(
 
         match rb.send().await {
             Ok(resp) => {
+                last_failure_was_network = false;
                 // Honor Retry-After instead of discarding it.
                 if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
                     return Err(error::rate_limited_error(retry_after_secs(&resp)));
@@ -239,6 +259,7 @@ pub async fn fetch_bytes(
                         }
 
                         if let Some(e) = stream_error {
+                            last_failure_was_network = false;
                             last_error = format!(
                                 "Error reading body from {} on attempt {}: {}",
                                 url, attempt, e
@@ -276,10 +297,13 @@ pub async fn fetch_bytes(
             }
             Err(e) => {
                 last_error = format!("Network error for {} on attempt {}: {}", url, attempt, e);
-                if e.is_timeout() {
-                    return Err(FinanceError::Network(format!("Connection timeout: {}", e)));
-                } else if e.is_connect() {
-                    return Err(FinanceError::Network(format!("Connection refused: {}", e)));
+                last_failure_was_network = e.is_timeout() || e.is_connect();
+                if last_failure_was_network {
+                    // Transient connection failures are retried using the same
+                    // bounded backoff as retryable 5xx responses.
+                    sleep(with_jitter(delay)).await;
+                    delay = (delay * 2).min(MAX_BACKOFF);
+                    continue;
                 }
                 sleep(with_jitter(delay)).await;
                 delay = (delay * 2).min(MAX_BACKOFF);
@@ -287,10 +311,15 @@ pub async fn fetch_bytes(
         }
     }
 
-    Err(FinanceError::Runtime(format!(
+    let message = format!(
         "Failed to fetch data from {} after {} attempts. Last error: {}",
         url, MAX_RETRIES, last_error
-    )))
+    );
+    if last_failure_was_network {
+        Err(FinanceError::Network(message))
+    } else {
+        Err(FinanceError::Runtime(message))
+    }
 }
 
 pub fn parse_json_value(bytes: &[u8]) -> FinanceResult<serde_json::Value> {
@@ -389,26 +418,103 @@ where
 }
 
 /// Parses an optional numeric CSV field (`None` for missing/empty/`-`).
-fn parse_csv_f64_opt(field: Option<&str>) -> Option<f64> {
-    let cleaned = field?.replace(',', "").trim().to_string();
+fn parse_csv_f64_opt(field: Option<&str>, column: &str) -> FinanceResult<Option<f64>> {
+    let Some(field) = field else {
+        return Ok(None);
+    };
+    let cleaned = field.replace(',', "").trim().to_string();
     if cleaned.is_empty() || cleaned == "-" {
-        None
+        Ok(None)
     } else {
-        cleaned.parse::<f64>().ok()
+        let value = cleaned.parse::<f64>().map_err(|_| {
+            FinanceError::Runtime(format!(
+                "Invalid numeric value in {}: {:?}",
+                column, cleaned
+            ))
+        })?;
+        if !value.is_finite() {
+            return Err(FinanceError::Runtime(format!(
+                "Non-finite numeric value in {}: {:?}",
+                column, cleaned
+            )));
+        }
+        Ok(Some(value))
     }
 }
 
 /// Parses an optional integer CSV field, tolerating floats with a `.0` suffix
 /// (e.g. `"12345.0"`) that NSE occasionally emits for quantity/count columns.
-fn parse_csv_i64_opt(field: Option<&str>) -> Option<i64> {
-    let cleaned = field?.replace(',', "").trim().to_string();
+fn parse_csv_i64_opt(field: Option<&str>, column: &str) -> FinanceResult<Option<i64>> {
+    let Some(field) = field else {
+        return Ok(None);
+    };
+    let cleaned = field.replace(',', "").trim().to_string();
     if cleaned.is_empty() || cleaned == "-" {
-        None
+        Ok(None)
     } else {
-        cleaned
-            .parse::<i64>()
-            .ok()
-            .or_else(|| cleaned.parse::<f64>().ok().map(|f| f as i64))
+        if let Ok(value) = cleaned.parse::<i64>() {
+            return Ok(Some(value));
+        }
+
+        let (integer, fraction) = cleaned.split_once('.').ok_or_else(|| {
+            FinanceError::Runtime(format!(
+                "Invalid integer value in {}: {:?}",
+                column, cleaned
+            ))
+        })?;
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
+            return Err(FinanceError::Runtime(format!(
+                "Invalid integer value in {}: {:?}",
+                column, cleaned
+            )));
+        }
+
+        let (negative, digits) = match integer.strip_prefix('-') {
+            Some(value) => (true, value),
+            None => (false, integer.strip_prefix('+').unwrap_or(integer)),
+        };
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(FinanceError::Runtime(format!(
+                "Invalid integer value in {}: {:?}",
+                column, cleaned
+            )));
+        }
+
+        let normalized = digits.trim_start_matches('0');
+        let normalized = if normalized.is_empty() {
+            "0"
+        } else {
+            normalized
+        };
+        let limit = if negative {
+            "9223372036854775808"
+        } else {
+            "9223372036854775807"
+        };
+        if normalized.len() > limit.len() || (normalized.len() == limit.len() && normalized > limit)
+        {
+            return Err(FinanceError::Runtime(format!(
+                "Integer value in {} is out of range: {:?}",
+                column, cleaned
+            )));
+        }
+
+        let magnitude = normalized.parse::<u64>().map_err(|_| {
+            FinanceError::Runtime(format!(
+                "Invalid integer value in {}: {:?}",
+                column, cleaned
+            ))
+        })?;
+        let value = if negative {
+            if magnitude == 9_223_372_036_854_775_808 {
+                i64::MIN
+            } else {
+                -(magnitude as i64)
+            }
+        } else {
+            magnitude as i64
+        };
+        Ok(Some(value))
     }
 }
 
@@ -436,16 +542,24 @@ pub fn parse_price_volume_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResul
             symbol: parse_csv_str_opt(record.get(0)),
             series: parse_csv_str_opt(record.get(1)),
             date: parse_csv_str_opt(record.get(2)),
-            prev_close: parse_csv_f64_opt(record.get(3)),
-            open_price: parse_csv_f64_opt(record.get(4)),
-            high_price: parse_csv_f64_opt(record.get(5)),
-            low_price: parse_csv_f64_opt(record.get(6)),
-            last_price: parse_csv_f64_opt(record.get(7)),
-            close_price: parse_csv_f64_opt(record.get(8)),
-            average_price: parse_csv_f64_opt(record.get(9)),
-            total_traded_quantity: parse_csv_i64_opt(record.get(10)),
-            turnover: parse_csv_f64_opt(record.get(11)),
-            no_of_trades: parse_csv_i64_opt(record.get(12)),
+            prev_close: parse_csv_f64_opt(record.get(3), "Prev Close")
+                .map_err(|e| PyErr::from(e))?,
+            open_price: parse_csv_f64_opt(record.get(4), "Open Price")
+                .map_err(|e| PyErr::from(e))?,
+            high_price: parse_csv_f64_opt(record.get(5), "High Price")
+                .map_err(|e| PyErr::from(e))?,
+            low_price: parse_csv_f64_opt(record.get(6), "Low Price").map_err(|e| PyErr::from(e))?,
+            last_price: parse_csv_f64_opt(record.get(7), "Last Price")
+                .map_err(|e| PyErr::from(e))?,
+            close_price: parse_csv_f64_opt(record.get(8), "Close Price")
+                .map_err(|e| PyErr::from(e))?,
+            average_price: parse_csv_f64_opt(record.get(9), "Average Price")
+                .map_err(|e| PyErr::from(e))?,
+            total_traded_quantity: parse_csv_i64_opt(record.get(10), "Total Traded Quantity")
+                .map_err(|e| PyErr::from(e))?,
+            turnover: parse_csv_f64_opt(record.get(11), "Turnover").map_err(|e| PyErr::from(e))?,
+            no_of_trades: parse_csv_i64_opt(record.get(12), "Number of Trades")
+                .map_err(|e| PyErr::from(e))?,
         };
         list.append(row.into_bound_py_any(py)?)?;
     }
@@ -473,10 +587,12 @@ pub fn parse_equity_list_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResult
             company_name: parse_csv_str_opt(record.get(1)),
             series: parse_csv_str_opt(record.get(2)),
             listing_date: parse_csv_str_opt(record.get(3)),
-            paid_up_value: parse_csv_f64_opt(record.get(4)),
+            paid_up_value: parse_csv_f64_opt(record.get(4), "Paid Up Value")
+                .map_err(|e| PyErr::from(e))?,
             market_lot: parse_csv_str_opt(record.get(5)),
             isin: parse_csv_str_opt(record.get(6)),
-            face_value: parse_csv_f64_opt(record.get(7)),
+            face_value: parse_csv_f64_opt(record.get(7), "Face Value")
+                .map_err(|e| PyErr::from(e))?,
         };
         list.append(row.into_bound_py_any(py)?)?;
     }
@@ -507,6 +623,12 @@ mod tests {
 
         let d3 = parse_date_robust("15-May-2023").unwrap();
         assert_eq!(d3.to_string(), "2023-05-15");
+    }
+
+    #[test]
+    fn test_date_range_rejects_reversed_ranges() {
+        assert!(parse_date_range("02-01-2023", "01-01-2023").is_err());
+        assert!(parse_date_range("01-01-2023", "02-01-2023").is_ok());
     }
 
     #[test]
@@ -601,21 +723,44 @@ mod tests {
 
     #[test]
     fn test_parse_csv_f64_opt() {
-        assert_eq!(parse_csv_f64_opt(None), None);
-        assert_eq!(parse_csv_f64_opt(Some("")), None);
-        assert_eq!(parse_csv_f64_opt(Some("-")), None);
-        assert_eq!(parse_csv_f64_opt(Some("1,234.50")), Some(1234.5));
-        assert_eq!(parse_csv_f64_opt(Some("42")), Some(42.0));
+        assert_eq!(parse_csv_f64_opt(None, "value").unwrap(), None);
+        assert_eq!(parse_csv_f64_opt(Some(""), "value").unwrap(), None);
+        assert_eq!(parse_csv_f64_opt(Some("-"), "value").unwrap(), None);
+        assert_eq!(
+            parse_csv_f64_opt(Some("1,234.50"), "value").unwrap(),
+            Some(1234.5)
+        );
+        assert_eq!(parse_csv_f64_opt(Some("42"), "value").unwrap(), Some(42.0));
+        assert!(parse_csv_f64_opt(Some("not-a-number"), "value").is_err());
     }
 
     #[test]
     fn test_parse_csv_i64_opt() {
-        assert_eq!(parse_csv_i64_opt(None), None);
-        assert_eq!(parse_csv_i64_opt(Some("")), None);
-        assert_eq!(parse_csv_i64_opt(Some("-")), None);
-        assert_eq!(parse_csv_i64_opt(Some("123456")), Some(123456));
-        assert_eq!(parse_csv_i64_opt(Some("123456.0")), Some(123456));
-        assert_eq!(parse_csv_i64_opt(Some("1,234,567")), Some(1234567));
+        assert_eq!(parse_csv_i64_opt(None, "value").unwrap(), None);
+        assert_eq!(parse_csv_i64_opt(Some(""), "value").unwrap(), None);
+        assert_eq!(parse_csv_i64_opt(Some("-"), "value").unwrap(), None);
+        assert_eq!(
+            parse_csv_i64_opt(Some("123456"), "value").unwrap(),
+            Some(123456)
+        );
+        assert_eq!(
+            parse_csv_i64_opt(Some("123456.0"), "value").unwrap(),
+            Some(123456)
+        );
+        assert_eq!(
+            parse_csv_i64_opt(Some("1,234,567"), "value").unwrap(),
+            Some(1234567)
+        );
+        assert!(parse_csv_i64_opt(Some("123.5"), "value").is_err());
+        assert_eq!(
+            parse_csv_i64_opt(Some("9007199254740993.0"), "value").unwrap(),
+            Some(9007199254740993)
+        );
+        assert!(parse_csv_i64_opt(Some("9223372036854775808.0"), "value").is_err());
+        assert_eq!(
+            parse_csv_i64_opt(Some("-9223372036854775808.0"), "value").unwrap(),
+            Some(i64::MIN)
+        );
     }
 
     #[test]

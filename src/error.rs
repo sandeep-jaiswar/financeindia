@@ -119,7 +119,7 @@ impl From<FinanceError> for PyErr {
                 )
             }
             FinanceError::PyErr(e) => e,
-            FinanceError::Runtime(s) => UnknownError::new_err(s),
+            FinanceError::Runtime(s) => add_original_error(UnknownError::new_err(s.clone()), s),
             FinanceError::RateLimited(retry_after) => {
                 let msg = match retry_after {
                     Some(secs) => format!("Rate limited: retry after {} seconds", secs),

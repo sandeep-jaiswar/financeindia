@@ -19,7 +19,33 @@ concurrency:
 permissions:
   contents: read
 
+
 jobs:
+  quality:
+    name: Rust and offline Python checks
+    # Keep this aligned with the existing build matrix. Python 3.12.7 is
+    # available on Ubuntu 22.04 but not on the newer ubuntu-latest image.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12.7"
+      - name: Create virtual environment
+        run: python -m venv .venv
+      - name: Install test tools
+        run: .venv/bin/python -m pip install --upgrade maturin pytest
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Run Rust lints
+        run: cargo clippy --all-targets --all-features
+      - name: Run Rust tests
+        run: cargo test --all-targets
+      - name: Build development extension
+        run: .venv/bin/python -m maturin develop
+      - name: Run offline Python tests
+        run: .venv/bin/python -m pytest -q tests/test_stub.py
+
   linux:
     runs-on: ${{ matrix.platform.runner }}
     env:
