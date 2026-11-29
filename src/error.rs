@@ -49,6 +49,23 @@ pub enum FinanceError {
     StatusCode(u16, String),
 }
 
+fn add_original_error(err: PyErr, original: impl Into<String>) -> PyErr {
+    let original = original.into();
+    Python::with_gil(|py| {
+        // Keep the public exception useful for diagnostics without exposing the
+        // internal Rust error enum as part of the Python API.
+        let _ = err.value(py).setattr("original_error", original);
+    });
+    err
+}
+
+fn add_retry_after(err: PyErr, retry_after: Option<u64>) -> PyErr {
+    Python::with_gil(|py| {
+        let _ = err.value(py).setattr("retry_after", retry_after);
+    });
+    err
+}
+
 impl From<PyErr> for FinanceError {
     fn from(err: PyErr) -> Self {
         FinanceError::PyErr(err)
@@ -59,35 +76,70 @@ impl From<FinanceError> for PyErr {
     fn from(err: FinanceError) -> PyErr {
         match err {
             FinanceError::Http(e) => {
+                let original = e.to_string();
                 if e.is_timeout() {
-                    TimeoutError::new_err(e.to_string())
+                    add_original_error(TimeoutError::new_err(original.clone()), original)
                 } else if e.is_connect() {
-                    ConnectionError::new_err(e.to_string())
+                    add_original_error(ConnectionError::new_err(original.clone()), original)
                 } else {
-                    HTTPError::new_err(e.to_string())
+                    add_original_error(HTTPError::new_err(original.clone()), original)
                 }
             }
-            FinanceError::Json(e) => JSONParseError::new_err(e.to_string()),
-            FinanceError::Csv(e) => CSVParseError::new_err(e.to_string()),
-            FinanceError::Io(e) => NetworkError::new_err(format!("IO error: {}", e)),
-            FinanceError::Zip(e) => DataError::new_err(format!("Zip error: {}", e)),
-            FinanceError::Xml(e) => XMLParseError::new_err(e.to_string()),
+            FinanceError::Json(e) => {
+                let original = e.to_string();
+                add_original_error(JSONParseError::new_err(original.clone()), original)
+            }
+            FinanceError::Csv(e) => {
+                let original = e.to_string();
+                add_original_error(CSVParseError::new_err(original.clone()), original)
+            }
+            FinanceError::Io(e) => {
+                let original = e.to_string();
+                add_original_error(
+                    NetworkError::new_err(format!("IO error: {}", original)),
+                    original,
+                )
+            }
+            FinanceError::Zip(e) => {
+                let original = e.to_string();
+                add_original_error(
+                    DataError::new_err(format!("Zip error: {}", original)),
+                    original,
+                )
+            }
+            FinanceError::Xml(e) => {
+                let original = e.to_string();
+                add_original_error(XMLParseError::new_err(original.clone()), original)
+            }
             FinanceError::UrlParse(e) => {
-                ValidationError::new_err(format!("URL parse error: {}", e))
+                let original = e.to_string();
+                add_original_error(
+                    ValidationError::new_err(format!("URL parse error: {}", original)),
+                    original,
+                )
             }
             FinanceError::PyErr(e) => e,
-            FinanceError::Runtime(s) => FinanceException::new_err(s),
+            FinanceError::Runtime(s) => UnknownError::new_err(s),
             FinanceError::RateLimited(retry_after) => {
                 let msg = match retry_after {
                     Some(secs) => format!("Rate limited: retry after {} seconds", secs),
                     None => "Rate limited: retry later".to_string(),
                 };
-                RateLimitError::new_err(msg)
+                let err = add_original_error(RateLimitError::new_err(msg), "HTTP 429");
+                add_retry_after(err, retry_after)
             }
-            FinanceError::Validation(msg) => ValidationError::new_err(msg),
-            FinanceError::Network(msg) => NetworkError::new_err(msg),
+            FinanceError::Validation(msg) => {
+                add_original_error(ValidationError::new_err(msg.clone()), msg)
+            }
+            FinanceError::Network(msg) => {
+                add_original_error(NetworkError::new_err(msg.clone()), msg)
+            }
             FinanceError::StatusCode(code, msg) => {
-                StatusCodeError::new_err(format!("HTTP {}: {}", code, msg))
+                let original = msg.clone();
+                add_original_error(
+                    StatusCodeError::new_err(format!("HTTP {}: {}", code, msg)),
+                    original,
+                )
             }
         }
     }

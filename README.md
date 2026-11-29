@@ -251,3 +251,22 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ## Contributing
 
 Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+## Error handling
+
+API failures use a structured exception hierarchy rooted at `FinanceException`:
+
+```text
+FinanceException
+├── HTTPError (ConnectionError, TimeoutError, StatusCodeError, RateLimitError)
+├── DataError (JSONParseError, CSVParseError, XMLParseError)
+├── ValidationError
+├── NetworkError
+└── UnknownError
+```
+
+`FinanceError` remains an alias for `FinanceException` for backwards
+compatibility. Catch the most specific exception needed by the application;
+transport and parsing exceptions also expose an `original_error` diagnostic
+attribute. `RateLimitError` additionally exposes `retry_after` when the NSE
+response includes a `Retry-After` header.
+
