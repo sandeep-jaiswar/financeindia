@@ -1,4 +1,4 @@
-use crate::common::{fetch_bytes, parse_date_robust};
+use crate::common::{fetch_bytes, parse_date_range};
 use crate::error::FinanceResult;
 use bytes::Bytes;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -29,8 +29,7 @@ pub async fn index_history(
     to_date: &str,
 ) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(index, "index", 50)?;
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let encoded_index = utf8_percent_encode(index, NON_ALPHANUMERIC).to_string();
     let url = format!(
         "https://www.nseindia.com/api/historicalOR/indicesHistory?indexType={}&from={}&to={}",
@@ -54,8 +53,7 @@ pub async fn index_yield(
     to_date: &str,
 ) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(index, "index", 50)?;
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let encoded_index = utf8_percent_encode(index, NON_ALPHANUMERIC).to_string();
     let url = format!(
         "https://www.nseindia.com/api/historicalOR/indicesYield?indexType={}&from={}&to={}",
@@ -77,8 +75,7 @@ pub async fn india_vix_history(
     from_date: &str,
     to_date: &str,
 ) -> FinanceResult<Bytes> {
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let url = format!(
         "https://www.nseindia.com/api/historicalOR/vixHistory?from={}&to={}",
         from.format(crate::common::NSE_DATE_FMT),
@@ -102,8 +99,7 @@ pub async fn total_returns_index(
     to_date: &str,
 ) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(index, "index", 50)?;
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let encoded_index = utf8_percent_encode(index, NON_ALPHANUMERIC).to_string();
     let url = format!(
         "https://www.nseindia.com/api/historicalOR/indicesHistory?indexType={}&from={}&to={}&tri=true",

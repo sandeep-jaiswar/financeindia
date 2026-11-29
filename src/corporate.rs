@@ -1,4 +1,4 @@
-use crate::common::{fetch_bytes, parse_date_robust};
+use crate::common::{fetch_bytes, parse_date_range};
 use crate::error::{FinanceError, FinanceResult};
 use bytes::Bytes;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
@@ -17,8 +17,7 @@ pub async fn financial_results(
 ) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(symbol, "symbol", 20)?;
     crate::common::validate_period(period)?;
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let encoded_symbol = percent_encode(symbol.as_bytes(), NON_ALPHANUMERIC).to_string();
     let encoded_period = percent_encode(period.as_bytes(), NON_ALPHANUMERIC).to_string();
     let url = format!(
@@ -156,8 +155,7 @@ pub async fn insider_trades(
     from_date: &str,
     to_date: &str,
 ) -> FinanceResult<Bytes> {
-    let from = parse_date_robust(from_date)?;
-    let to = parse_date_robust(to_date)?;
+    let (from, to) = parse_date_range(from_date, to_date)?;
     let url = format!(
         "https://www.nseindia.com/api/corporates-pit?index=equities&from_date={}&to_date={}",
         from.format(crate::common::NSE_DATE_FMT),

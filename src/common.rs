@@ -145,6 +145,22 @@ pub fn parse_date_robust(date: &str) -> FinanceResult<NaiveDate> {
     )))
 }
 
+/// Parses and validates an inclusive date range used by historical endpoints.
+///
+/// Keeping this check centralized prevents endpoints from silently accepting a
+/// reversed range and gives callers one consistent validation error.
+pub fn parse_date_range(from_date: &str, to_date: &str) -> FinanceResult<(NaiveDate, NaiveDate)> {
+    let from = parse_date_robust(from_date)?;
+    let to = parse_date_robust(to_date)?;
+    if from > to {
+        return Err(FinanceError::Validation(format!(
+            "from_date ({}) must not be after to_date ({})",
+            from_date, to_date
+        )));
+    }
+    Ok((from, to))
+}
+
 /// Adds 0..=20% randomized jitter to a delay so concurrent retries don't
 /// line up in lockstep and hammer the exchange.
 fn with_jitter(delay: Duration) -> Duration {
@@ -389,26 +405,61 @@ where
 }
 
 /// Parses an optional numeric CSV field (`None` for missing/empty/`-`).
-fn parse_csv_f64_opt(field: Option<&str>) -> Option<f64> {
-    let cleaned = field?.replace(',', "").trim().to_string();
+fn parse_csv_f64_opt(field: Option<&str>, column: &str) -> FinanceResult<Option<f64>> {
+    let Some(field) = field else {
+        return Ok(None);
+    };
+    let cleaned = field.replace(',', "").trim().to_string();
     if cleaned.is_empty() || cleaned == "-" {
-        None
+        Ok(None)
     } else {
-        cleaned.parse::<f64>().ok()
+        let value = cleaned.parse::<f64>().map_err(|_| {
+            FinanceError::Runtime(format!(
+                "Invalid numeric value in {}: {:?}",
+                column, cleaned
+            ))
+        })?;
+        if !value.is_finite() {
+            return Err(FinanceError::Runtime(format!(
+                "Non-finite numeric value in {}: {:?}",
+                column, cleaned
+            )));
+        }
+        Ok(Some(value))
     }
 }
 
 /// Parses an optional integer CSV field, tolerating floats with a `.0` suffix
 /// (e.g. `"12345.0"`) that NSE occasionally emits for quantity/count columns.
-fn parse_csv_i64_opt(field: Option<&str>) -> Option<i64> {
-    let cleaned = field?.replace(',', "").trim().to_string();
+fn parse_csv_i64_opt(field: Option<&str>, column: &str) -> FinanceResult<Option<i64>> {
+    let Some(field) = field else {
+        return Ok(None);
+    };
+    let cleaned = field.replace(',', "").trim().to_string();
     if cleaned.is_empty() || cleaned == "-" {
-        None
+        Ok(None)
     } else {
-        cleaned
-            .parse::<i64>()
-            .ok()
-            .or_else(|| cleaned.parse::<f64>().ok().map(|f| f as i64))
+        if let Ok(value) = cleaned.parse::<i64>() {
+            return Ok(Some(value));
+        }
+
+        let value = cleaned.parse::<f64>().map_err(|_| {
+            FinanceError::Runtime(format!(
+                "Invalid integer value in {}: {:?}",
+                column, cleaned
+            ))
+        })?;
+        if !value.is_finite()
+            || value.fract() != 0.0
+            || value < i64::MIN as f64
+            || value > i64::MAX as f64
+        {
+            return Err(FinanceError::Runtime(format!(
+                "Invalid integer value in {}: {:?}",
+                column, cleaned
+            )));
+        }
+        Ok(Some(value as i64))
     }
 }
 
@@ -436,16 +487,24 @@ pub fn parse_price_volume_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResul
             symbol: parse_csv_str_opt(record.get(0)),
             series: parse_csv_str_opt(record.get(1)),
             date: parse_csv_str_opt(record.get(2)),
-            prev_close: parse_csv_f64_opt(record.get(3)),
-            open_price: parse_csv_f64_opt(record.get(4)),
-            high_price: parse_csv_f64_opt(record.get(5)),
-            low_price: parse_csv_f64_opt(record.get(6)),
-            last_price: parse_csv_f64_opt(record.get(7)),
-            close_price: parse_csv_f64_opt(record.get(8)),
-            average_price: parse_csv_f64_opt(record.get(9)),
-            total_traded_quantity: parse_csv_i64_opt(record.get(10)),
-            turnover: parse_csv_f64_opt(record.get(11)),
-            no_of_trades: parse_csv_i64_opt(record.get(12)),
+            prev_close: parse_csv_f64_opt(record.get(3), "Prev Close")
+                .map_err(|e| PyErr::from(e))?,
+            open_price: parse_csv_f64_opt(record.get(4), "Open Price")
+                .map_err(|e| PyErr::from(e))?,
+            high_price: parse_csv_f64_opt(record.get(5), "High Price")
+                .map_err(|e| PyErr::from(e))?,
+            low_price: parse_csv_f64_opt(record.get(6), "Low Price").map_err(|e| PyErr::from(e))?,
+            last_price: parse_csv_f64_opt(record.get(7), "Last Price")
+                .map_err(|e| PyErr::from(e))?,
+            close_price: parse_csv_f64_opt(record.get(8), "Close Price")
+                .map_err(|e| PyErr::from(e))?,
+            average_price: parse_csv_f64_opt(record.get(9), "Average Price")
+                .map_err(|e| PyErr::from(e))?,
+            total_traded_quantity: parse_csv_i64_opt(record.get(10), "Total Traded Quantity")
+                .map_err(|e| PyErr::from(e))?,
+            turnover: parse_csv_f64_opt(record.get(11), "Turnover").map_err(|e| PyErr::from(e))?,
+            no_of_trades: parse_csv_i64_opt(record.get(12), "Number of Trades")
+                .map_err(|e| PyErr::from(e))?,
         };
         list.append(row.into_bound_py_any(py)?)?;
     }
@@ -473,10 +532,12 @@ pub fn parse_equity_list_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResult
             company_name: parse_csv_str_opt(record.get(1)),
             series: parse_csv_str_opt(record.get(2)),
             listing_date: parse_csv_str_opt(record.get(3)),
-            paid_up_value: parse_csv_f64_opt(record.get(4)),
+            paid_up_value: parse_csv_f64_opt(record.get(4), "Paid Up Value")
+                .map_err(|e| PyErr::from(e))?,
             market_lot: parse_csv_str_opt(record.get(5)),
             isin: parse_csv_str_opt(record.get(6)),
-            face_value: parse_csv_f64_opt(record.get(7)),
+            face_value: parse_csv_f64_opt(record.get(7), "Face Value")
+                .map_err(|e| PyErr::from(e))?,
         };
         list.append(row.into_bound_py_any(py)?)?;
     }
@@ -507,6 +568,12 @@ mod tests {
 
         let d3 = parse_date_robust("15-May-2023").unwrap();
         assert_eq!(d3.to_string(), "2023-05-15");
+    }
+
+    #[test]
+    fn test_date_range_rejects_reversed_ranges() {
+        assert!(parse_date_range("02-01-2023", "01-01-2023").is_err());
+        assert!(parse_date_range("01-01-2023", "02-01-2023").is_ok());
     }
 
     #[test]
@@ -601,21 +668,35 @@ mod tests {
 
     #[test]
     fn test_parse_csv_f64_opt() {
-        assert_eq!(parse_csv_f64_opt(None), None);
-        assert_eq!(parse_csv_f64_opt(Some("")), None);
-        assert_eq!(parse_csv_f64_opt(Some("-")), None);
-        assert_eq!(parse_csv_f64_opt(Some("1,234.50")), Some(1234.5));
-        assert_eq!(parse_csv_f64_opt(Some("42")), Some(42.0));
+        assert_eq!(parse_csv_f64_opt(None, "value").unwrap(), None);
+        assert_eq!(parse_csv_f64_opt(Some(""), "value").unwrap(), None);
+        assert_eq!(parse_csv_f64_opt(Some("-"), "value").unwrap(), None);
+        assert_eq!(
+            parse_csv_f64_opt(Some("1,234.50"), "value").unwrap(),
+            Some(1234.5)
+        );
+        assert_eq!(parse_csv_f64_opt(Some("42"), "value").unwrap(), Some(42.0));
+        assert!(parse_csv_f64_opt(Some("not-a-number"), "value").is_err());
     }
 
     #[test]
     fn test_parse_csv_i64_opt() {
-        assert_eq!(parse_csv_i64_opt(None), None);
-        assert_eq!(parse_csv_i64_opt(Some("")), None);
-        assert_eq!(parse_csv_i64_opt(Some("-")), None);
-        assert_eq!(parse_csv_i64_opt(Some("123456")), Some(123456));
-        assert_eq!(parse_csv_i64_opt(Some("123456.0")), Some(123456));
-        assert_eq!(parse_csv_i64_opt(Some("1,234,567")), Some(1234567));
+        assert_eq!(parse_csv_i64_opt(None, "value").unwrap(), None);
+        assert_eq!(parse_csv_i64_opt(Some(""), "value").unwrap(), None);
+        assert_eq!(parse_csv_i64_opt(Some("-"), "value").unwrap(), None);
+        assert_eq!(
+            parse_csv_i64_opt(Some("123456"), "value").unwrap(),
+            Some(123456)
+        );
+        assert_eq!(
+            parse_csv_i64_opt(Some("123456.0"), "value").unwrap(),
+            Some(123456)
+        );
+        assert_eq!(
+            parse_csv_i64_opt(Some("1,234,567"), "value").unwrap(),
+            Some(1234567)
+        );
+        assert!(parse_csv_i64_opt(Some("123.5"), "value").is_err());
     }
 
     #[test]
