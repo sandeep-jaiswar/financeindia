@@ -5,7 +5,6 @@ edition = "2024"
 rust-version = "1.88"
 description = "A high-performance, lightweight Python library written in Rust for fetching Indian financial market data (NSE)."
 license = "MIT"
-homepage = "https://github.com/sandeep-jaiswar/financeindia"
 repository = "https://github.com/sandeep-jaiswar/financeindia"
 
 [lib]
