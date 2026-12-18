@@ -88,3 +88,66 @@ def test_stub_exports_error_classes():
     ]:
         assert f"class {cls}" in stub, f"stub is missing exception class {cls}"
     assert "FinanceError = FinanceException" in stub
+
+
+# --- Research-data endpoints ---------------------------------------------------
+# (name, takes_date) -- every one has a parsed form, a `_raw` form, and (for
+# tabular data) a Polars `_df` form on the sync client.
+RESEARCH_ENDPOINTS = [
+    ("bhav_copy_equities_legacy", "date"),
+    ("bhav_copy_fo_legacy", "date"),
+    ("get_delivery_bhavcopy", "date"),
+    ("get_mto_delivery", "date"),
+    ("get_daily_volatility", "date"),
+    ("get_surveillance_indicators", "date"),
+    ("get_participant_oi", "date"),
+    ("get_mwpl", "date"),
+    ("get_fo_lot_sizes", None),
+    ("get_index_close_all", "date"),
+    ("get_corporate_actions_range", "range"),
+    ("get_bse_bhavcopy", "date"),
+    ("get_bse_derivatives_bhavcopy", "date"),
+]
+
+
+def test_research_endpoints_exposed_on_both_clients():
+    for name, _ in RESEARCH_ENDPOINTS:
+        for cls in (financeindia.FinanceClient, financeindia.AsyncFinanceClient):
+            assert hasattr(cls, name), f"{cls.__name__}.{name} is missing"
+            assert hasattr(cls, f"{name}_raw"), f"{cls.__name__}.{name}_raw is missing"
+        assert hasattr(financeindia.FinanceClient, f"{name}_df"), f"{name}_df is missing"
+
+
+def test_research_endpoints_declared_in_stub():
+    stub = STUB_PATH.read_text(encoding="utf-8")
+    sync_block = _class_block(stub, "FinanceClient")
+    async_block = _class_block(stub, "AsyncFinanceClient")
+    for name, arg in RESEARCH_ENDPOINTS:
+        params = {
+            "date": r"\(self, date: str\)",
+            "range": r"\(self, from_date: str, to_date: str\)",
+            None: r"\(self\)",
+        }[arg]
+        for suffix in ("", "_raw"):
+            assert re.search(rf"^\s+def {name}{suffix}{params}", sync_block, re.MULTILINE), (
+                f"stub is missing FinanceClient.{name}{suffix}"
+            )
+            assert re.search(rf"^\s+async def {name}{suffix}{params}", async_block, re.MULTILINE), (
+                f"stub is missing AsyncFinanceClient.{name}{suffix}"
+            )
+        assert re.search(rf"^\s+def {name}_df{params}", sync_block, re.MULTILINE), (
+            f"stub is missing FinanceClient.{name}_df"
+        )
+
+
+def test_research_endpoints_validate_dates_before_any_network_call():
+    client = financeindia.FinanceClient()
+    # An unparseable date must fail validation locally (fast) on every dated endpoint.
+    for name, arg in RESEARCH_ENDPOINTS:
+        if arg != "date":
+            continue
+        try:
+            getattr(client, name)("not-a-date")
+        except financeindia.FinanceException:
+            continue
+        raise AssertionError(f"{name} accepted an invalid date")

@@ -566,7 +566,289 @@ impl AsyncFinanceClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         dispatch_async!(self, py, client, {
             let csv_str = crate::derivatives::participant_volume(&client, &date).await?;
-            Python::with_gil(|py| crate::common::parse_csv_to_py(py, &csv_str))
+            Python::with_gil(|py| crate::common::parse_participant_csv_to_py(py, &csv_str))
+        })
+    }
+
+    /// Returns the legacy (pre-UDiFF) equity bhavcopy for a date (1994-11-03 to 2024-07-05).
+    fn bhav_copy_equities_legacy<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::bhav_copy_equities_legacy(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn bhav_copy_equities_legacy_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::bhav_copy_equities_legacy(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the legacy (pre-UDiFF) F&O bhavcopy for a date (2000-06-12 to 2024-07-05).
+    fn bhav_copy_fo_legacy<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::derivatives::bhav_copy_fo_legacy(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn bhav_copy_fo_legacy_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::derivatives::bhav_copy_fo_legacy(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the full-market bhavcopy with delivery quantity and delivery % for a date.
+    fn get_delivery_bhavcopy<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::delivery_bhavcopy(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn get_delivery_bhavcopy_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::delivery_bhavcopy(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the security-wise delivery position (MTO) for a date, normalised to named columns.
+    fn get_mto_delivery<'py>(&self, py: Python<'py>, date: String) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::mto_delivery(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_mto_to_py(py, &bytes))
+        })
+    }
+
+    fn get_mto_delivery_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::mto_delivery(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns NSCCL's daily EWMA volatility file (CMVOLT) for a date.
+    fn get_daily_volatility<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::daily_volatility(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn get_daily_volatility_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::daily_volatility(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the consolidated daily surveillance indicators (GSM, ASM, ESM, pledge, ...) for a date.
+    fn get_surveillance_indicators<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::surveillance_indicators(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn get_surveillance_indicators_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::equities::surveillance_indicators(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns participant-wise open interest (Client, DII, FII, Pro, TOTAL) for a date.
+    fn get_participant_oi<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::derivatives::participant_oi(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_participant_csv_to_py(py, &bytes))
+        })
+    }
+
+    fn get_participant_oi_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::derivatives::participant_oi(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the market-wide position limit (MWPL) report for a date.
+    fn get_mwpl<'py>(&self, py: Python<'py>, date: String) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::derivatives::mwpl(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn get_mwpl_raw<'py>(&self, py: Python<'py>, date: String) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::derivatives::mwpl(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the current F&O lot-size table (one column per expiry month).
+    fn get_fo_lot_sizes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::derivatives::fo_lot_sizes(client).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn get_fo_lot_sizes_raw<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::derivatives::fo_lot_sizes(client).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the end-of-day close file for all NSE indices (with P/E, P/B, yield) for a date.
+    fn get_index_close_all<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::indices::index_close_all(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn get_index_close_all_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::indices::index_close_all(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns corporate actions with ex-dates inside a date range.
+    fn get_corporate_actions_range<'py>(
+        &self,
+        py: Python<'py>,
+        from_date: String,
+        to_date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes =
+                crate::corporate::corporate_actions_range(client, &from_date, &to_date).await?;
+            Python::with_gil(|py| {
+                let value = crate::common::parse_json_value(&bytes)?;
+                crate::to_py_obj(py, value)
+            })
+        })
+    }
+
+    fn get_corporate_actions_range_raw<'py>(
+        &self,
+        py: Python<'py>,
+        from_date: String,
+        to_date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes =
+                crate::corporate::corporate_actions_range(client, &from_date, &to_date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the BSE cash-market UDiFF bhavcopy for a date.
+    fn get_bse_bhavcopy<'py>(&self, py: Python<'py>, date: String) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::bse::bse_bhavcopy(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn get_bse_bhavcopy_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::bse::bse_bhavcopy(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
+        })
+    }
+
+    /// Returns the BSE derivatives UDiFF bhavcopy for a date.
+    fn get_bse_derivatives_bhavcopy<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::bse::bse_derivatives_bhavcopy(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
+        })
+    }
+
+    fn get_bse_derivatives_bhavcopy_raw<'py>(
+        &self,
+        py: Python<'py>,
+        date: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        dispatch_async!(self, py, client, {
+            let bytes = crate::bse::bse_derivatives_bhavcopy(client, &date).await?;
+            Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
         })
     }
 

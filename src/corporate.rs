@@ -41,6 +41,31 @@ pub async fn corporate_actions(client: &Client) -> FinanceResult<Bytes> {
     fetch_bytes(client, url, Some(crate::common::NSE_ALL_REPORTS_URL)).await
 }
 
+/// Fetches corporate actions (dividends, splits, bonus, rights, demergers...)
+/// whose ex-date falls inside a date range.
+///
+/// The `subject` field is free text (for example a face-value split from Rs 10
+/// to Rs 2, or a 1:1 bonus); NSE publishes no adjustment factor, so callers
+/// must parse it before adjusting prices.
+pub async fn corporate_actions_range(
+    client: &Client,
+    from_date: &str,
+    to_date: &str,
+) -> FinanceResult<Bytes> {
+    let (from, to) = parse_date_range(from_date, to_date)?;
+    let url = format!(
+        "https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date={}&to_date={}",
+        from.format(crate::common::NSE_DATE_FMT),
+        to.format(crate::common::NSE_DATE_FMT)
+    );
+    fetch_bytes(
+        client,
+        &url,
+        Some("https://www.nseindia.com/companies-listing/corporate-filings-actions"),
+    )
+    .await
+}
+
 /// Downloads and parses an XBRL file from a trusted NSE domain into a flat JSON structure.
 ///
 /// # Limitations

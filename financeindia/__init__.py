@@ -77,7 +77,13 @@ TABULAR_METHODS = [
     "bhav_copy_derivatives", "get_span_margins", "get_fo_ban_list",
     "get_participant_volume", "get_insider_trades", "get_slb_bhavcopy",
     "get_currency_bhavcopy", "get_nse_commodities_bhavcopy",
-    "get_mcx_bhavcopy"
+    "get_mcx_bhavcopy",
+    # Research-data endpoints (legacy/UDiFF archives, delivery, positioning, BSE)
+    "bhav_copy_equities_legacy", "bhav_copy_fo_legacy",
+    "get_delivery_bhavcopy", "get_mto_delivery", "get_daily_volatility",
+    "get_surveillance_indicators", "get_participant_oi", "get_mwpl",
+    "get_fo_lot_sizes", "get_index_close_all", "get_corporate_actions_range",
+    "get_bse_bhavcopy", "get_bse_derivatives_bhavcopy",
 ]
 
 for method in TABULAR_METHODS:

@@ -21,7 +21,11 @@ const MAX_RETRIES: u32 = 3;
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
 
 fn is_trusted_redirect_host(host: &str) -> bool {
+    // NSE now redirects www.nseindia.com to www.nseindia.in, so both of its own
+    // domains are trusted. Suffixes are dot-prefixed so look-alike hosts such as
+    // `evil-nseindia.in` are still rejected.
     (host.ends_with(".nseindia.com") || host == "nseindia.com")
+        || (host.ends_with(".nseindia.in") || host == "nseindia.in")
         || (host.ends_with(".mcxindia.com") || host == "mcxindia.com")
 }
 
@@ -359,7 +363,162 @@ pub fn parse_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResult<PyObject> {
     Ok(dict.into_any().unbind())
 }
 
+/// Column-oriented view of a parsed CSV: `(headers, columns)`.
+pub type CsvColumns = (Vec<String>, Vec<Vec<String>>);
+
+/// Drops everything before the header row of a CSV that carries a title line
+/// (e.g. NSE's participant-wise OI/volume files start with a report title).
+///
+/// The header row is the first line whose text, ignoring a BOM and leading
+/// whitespace, starts with `header_prefix`.
+pub fn strip_preamble<'a>(bytes: &'a [u8], header_prefix: &str) -> FinanceResult<&'a [u8]> {
+    let mut offset = 0usize;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        let text = String::from_utf8_lossy(line);
+        if text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with(header_prefix)
+        {
+            return Ok(&bytes[offset..]);
+        }
+        offset += line.len();
+    }
+    Err(FinanceError::Runtime(format!(
+        "CSV header row starting with '{}' not found",
+        header_prefix
+    )))
+}
+
+/// Tolerant CSV parser for exchange files.
+///
+/// Compared to [`parse_csv_to_py`] it strips a UTF-8 BOM, trims the padding NSE
+/// puts around headers and values (`" SERIES"`, `"NIFTY 50      "`), drops
+/// columns with an empty header (the trailing comma in legacy bhavcopies) and
+/// pads short rows so every column has the same length.
+pub fn csv_to_columns(csv_bytes: &[u8]) -> FinanceResult<CsvColumns> {
+    let csv_bytes = csv_bytes
+        .strip_prefix(b"\xEF\xBB\xBF".as_slice())
+        .unwrap_or(csv_bytes);
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .trim(csv::Trim::All)
+        .from_reader(csv_bytes);
+
+    let header_record = reader.headers()?.clone();
+    let keep: Vec<usize> = header_record
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| !h.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    let headers: Vec<String> = keep.iter().map(|&i| header_record[i].to_string()).collect();
+    let mut columns: Vec<Vec<String>> = vec![Vec::new(); keep.len()];
+
+    for result in reader.records() {
+        let record = result?;
+        for (c, &i) in keep.iter().enumerate() {
+            columns[c].push(record.get(i).unwrap_or("").to_string());
+        }
+    }
+    Ok((headers, columns))
+}
+
+fn columns_to_py(py: Python<'_>, parsed: CsvColumns) -> PyResult<PyObject> {
+    let (headers, columns) = parsed;
+    let dict = pyo3::types::PyDict::new(py);
+    for (header, column) in headers.iter().zip(columns) {
+        dict.set_item(header, column)?;
+    }
+    Ok(dict.into_any().unbind())
+}
+
+/// Parses a CSV with [`csv_to_columns`] and returns a `{header: [values]}` dict.
+pub fn parse_csv_clean_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResult<PyObject> {
+    columns_to_py(py, csv_to_columns(csv_bytes).map_err(PyErr::from)?)
+}
+
+/// Like [`parse_csv_clean_to_py`] for NSE participant-wise files, which put a
+/// report title on the first line and the `Client Type,...` header on the second.
+pub fn parse_participant_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResult<PyObject> {
+    let body = strip_preamble(csv_bytes, "Client Type").map_err(PyErr::from)?;
+    parse_csv_clean_to_py(py, body)
+}
+
+/// Header used for the normalised MTO (security-wise delivery) CSV. NSE's own
+/// header row omits the `series` column that every data row carries.
+pub const MTO_HEADER: &str =
+    "record_type,sr_no,symbol,series,traded_qty,deliverable_qty,delivery_pct";
+
+/// Converts NSE's `MTO_DDMMYYYY.DAT` into a CSV with [`MTO_HEADER`]: the
+/// preamble lines are dropped and only record-type `20` data rows are kept.
+pub fn mto_to_csv(dat: &[u8]) -> FinanceResult<Vec<u8>> {
+    let text = String::from_utf8_lossy(dat);
+    let mut out = String::from(MTO_HEADER);
+    out.push('\n');
+    let mut seen_header = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if !seen_header {
+            if line.starts_with("Record Type") {
+                seen_header = true;
+            }
+            continue;
+        }
+        if line.starts_with("20,") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !seen_header {
+        return Err(FinanceError::Runtime(
+            "MTO file header row ('Record Type ...') not found".to_string(),
+        ));
+    }
+    Ok(out.into_bytes())
+}
+
+/// Parses the raw MTO `.DAT` bytes into a `{column: [values]}` dict.
+pub fn parse_mto_to_py(py: Python<'_>, dat_bytes: &[u8]) -> PyResult<PyObject> {
+    let csv = mto_to_csv(dat_bytes).map_err(PyErr::from)?;
+    parse_csv_clean_to_py(py, &csv)
+}
+
+/// Rejects an HTML page served in place of a data file.
+///
+/// BSE answers a missing bhavcopy date with its app shell and HTTP 200, so the
+/// status code alone cannot be trusted there. Genuine data files never start
+/// with `<`.
+pub fn ensure_not_html(bytes: &Bytes, url: &str) -> FinanceResult<()> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
+    let trimmed = head.trim_start_matches('\u{feff}').trim_start();
+    if bytes.is_empty() || trimmed.starts_with('<') {
+        return Err(error::status_code_error(
+            404,
+            format!(
+                "{} returned no data file (empty or HTML response; likely a non-trading day)",
+                url
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub fn read_first_text_file_from_zip(bytes: Bytes) -> FinanceResult<Bytes> {
+    read_zip_entry_matching(bytes, None)
+}
+
+/// Reads the first non-directory ZIP entry whose name ends with `extension`
+/// (case-insensitive, e.g. `".csv"`). Used for archives that bundle several
+/// formats of the same report (NSE's MWPL zip holds a CSV *and* an XML).
+pub fn read_zip_entry_with_extension(bytes: Bytes, extension: &str) -> FinanceResult<Bytes> {
+    read_zip_entry_matching(bytes, Some(extension.to_ascii_lowercase()))
+}
+
+/// Shared ZIP reader. `extension = None` accepts the first file entry; otherwise
+/// only entries whose name ends with that (lower-case) extension qualify.
+fn read_zip_entry_matching(bytes: Bytes, extension: Option<String>) -> FinanceResult<Bytes> {
     let reader = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(reader)?;
 
@@ -376,7 +535,14 @@ pub fn read_first_text_file_from_zip(bytes: Bytes) -> FinanceResult<Bytes> {
 
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
-        if !file.is_dir() {
+        let name_matches = match &extension {
+            None => true,
+            Some(ext) => file
+                .name()
+                .map(|n| n.to_ascii_lowercase().ends_with(ext.as_str()))
+                .unwrap_or(false),
+        };
+        if !file.is_dir() && name_matches {
             // Check compressed size as a first sanity check
             let compressed_size = file.compressed_size();
             if compressed_size > MAX_DECOMPRESSED_ENTRY_SIZE {
@@ -828,5 +994,163 @@ where
         }
         Some(StringOrFloat::Float(f)) => Ok(Some(f)),
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod exchange_file_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn redirect_allowlist_covers_nse_domains_only() {
+        for host in [
+            "www.nseindia.com",
+            "nsearchives.nseindia.com",
+            "nseindia.com",
+            "www.nseindia.in",
+            "nseindia.in",
+            "www.mcxindia.com",
+        ] {
+            assert!(is_trusted_redirect_host(host), "{host} should be trusted");
+        }
+        for host in [
+            "evil-nseindia.in",
+            "nseindia.in.evil.com",
+            "nseindia.com.evil.com",
+            "notnseindia.com",
+            "bseindia.com",
+        ] {
+            assert!(!is_trusted_redirect_host(host), "{host} must be rejected");
+        }
+    }
+
+    fn build_zip(files: &[(&str, &str)]) -> Bytes {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, body) in files {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(body.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        Bytes::from(buf.into_inner())
+    }
+
+    #[test]
+    fn participant_file_title_line_is_stripped() {
+        let raw = b"\"\"Participant wise Open Interest as on Dec 17, 2026\"\",,,\r\n\
+Client Type,Future Index Long,Future Stock Short       \r\n\
+Client,178968,281272\r\n\
+FII,44412,2746073\r\n";
+        let body = strip_preamble(raw, "Client Type").unwrap();
+        let (headers, cols) = csv_to_columns(body).unwrap();
+        assert_eq!(
+            headers,
+            vec!["Client Type", "Future Index Long", "Future Stock Short"]
+        );
+        assert_eq!(cols[0], vec!["Client", "FII"]);
+        assert_eq!(cols[2], vec!["281272", "2746073"]);
+    }
+
+    #[test]
+    fn strip_preamble_errors_when_header_missing() {
+        assert!(strip_preamble(b"a,b\n1,2\n", "Client Type").is_err());
+    }
+
+    #[test]
+    fn padded_headers_and_values_are_trimmed() {
+        let raw = b"SYMBOL, SERIES, DELIV_PER\n20MICRONS, EQ, 64.73\n21STCENMGM, BE, -\n";
+        let (headers, cols) = csv_to_columns(raw).unwrap();
+        assert_eq!(headers, vec!["SYMBOL", "SERIES", "DELIV_PER"]);
+        assert_eq!(cols[1], vec!["EQ", "BE"]);
+        assert_eq!(cols[2], vec!["64.73", "-"]);
+    }
+
+    #[test]
+    fn trailing_comma_column_is_dropped() {
+        let raw = b"INSTRUMENT,SYMBOL,TIMESTAMP,\nFUTIDX,BANKNIFTY,15-MAR-2024,\n";
+        let (headers, cols) = csv_to_columns(raw).unwrap();
+        assert_eq!(headers, vec!["INSTRUMENT", "SYMBOL", "TIMESTAMP"]);
+        assert_eq!(cols.len(), 3);
+        assert_eq!(cols[2], vec!["15-MAR-2024"]);
+    }
+
+    #[test]
+    fn bom_is_stripped_and_short_rows_are_padded() {
+        let mut raw = vec![0xEF, 0xBB, 0xBF];
+        raw.extend_from_slice(b"A,B,C\n1,2\n3,4,5\n");
+        let (headers, cols) = csv_to_columns(&raw).unwrap();
+        assert_eq!(headers, vec!["A", "B", "C"]);
+        assert_eq!(cols[2], vec!["", "5"]);
+        assert_eq!(cols[0].len(), cols[2].len());
+    }
+
+    #[test]
+    fn extra_fields_beyond_header_are_ignored() {
+        let raw = b"A,B\n1,2,3,4\n";
+        let (headers, cols) = csv_to_columns(raw).unwrap();
+        assert_eq!(headers, vec!["A", "B"]);
+        assert_eq!(cols[1], vec!["2"]);
+    }
+
+    #[test]
+    fn mto_dat_is_normalised_with_series_column() {
+        let dat = b"Security Wise Delivery Position - Compulsory Rolling Settlement\n\
+10,MTO,17122026,1447132578,0003525\n\
+Trade Date <17-DEC-2026>,Settlement Type <N>\n\
+Record Type,Sr No,Name of Security,Quantity Traded,Deliverable Quantity(gross across client level),% of Deliverable Quantity to Traded Quantity\n\
+20,1,0AEL31,NU,30,30,100.00\n\
+20,2,1003IIFL29,NC,1,1,100.00\n";
+        let csv = mto_to_csv(dat).unwrap();
+        let (headers, cols) = csv_to_columns(&csv).unwrap();
+        assert_eq!(
+            headers,
+            vec![
+                "record_type",
+                "sr_no",
+                "symbol",
+                "series",
+                "traded_qty",
+                "deliverable_qty",
+                "delivery_pct"
+            ]
+        );
+        assert_eq!(cols[2], vec!["0AEL31", "1003IIFL29"]);
+        assert_eq!(cols[3], vec!["NU", "NC"]);
+        assert_eq!(cols[6], vec!["100.00", "100.00"]);
+    }
+
+    #[test]
+    fn mto_without_header_row_is_an_error() {
+        assert!(mto_to_csv(b"garbage\n").is_err());
+    }
+
+    #[test]
+    fn html_response_is_rejected() {
+        let html = Bytes::from_static(b"<!DOCTYPE html><html><head>BSE</head>");
+        assert!(ensure_not_html(&html, "https://example.invalid/x").is_err());
+        assert!(ensure_not_html(&Bytes::new(), "https://example.invalid/x").is_err());
+        let csv = Bytes::from_static(b"TradDt,BizDt\n2026-12-17,2026-12-17\n");
+        assert!(ensure_not_html(&csv, "https://example.invalid/x").is_ok());
+    }
+
+    #[test]
+    fn zip_entry_is_selected_by_extension() {
+        let zip = build_zip(&[("combineoi.xml", "<x/>"), ("combineoi.csv", "A,B\n1,2\n")]);
+        let csv = read_zip_entry_with_extension(zip.clone(), ".csv").unwrap();
+        assert_eq!(&csv[..], b"A,B\n1,2\n");
+        // The plain helper still returns the first entry.
+        let first = read_first_text_file_from_zip(zip).unwrap();
+        assert_eq!(&first[..], b"<x/>");
+    }
+
+    #[test]
+    fn zip_without_matching_extension_is_an_error() {
+        let zip = build_zip(&[("only.xml", "<x/>")]);
+        assert!(read_zip_entry_with_extension(zip, ".csv").is_err());
     }
 }

@@ -44,6 +44,75 @@ pub async fn bhav_copy_equities(client: &Client, date: &str) -> FinanceResult<By
     read_first_text_file_from_zip(bytes)
 }
 
+/// Fetches the legacy (pre-UDiFF) Equity Bhavcopy for a given date.
+///
+/// NSE served this format from 1994-11-03 until 2024-07-05; later dates return
+/// HTTP 404 (use [`bhav_copy_equities`] for the UDiFF format instead). The
+/// header row ends with a trailing comma, so parse it with the tolerant parser.
+pub async fn bhav_copy_equities_legacy(client: &Client, date: &str) -> FinanceResult<Bytes> {
+    let d = parse_date_robust(date)?;
+    let url = format!(
+        "https://nsearchives.nseindia.com/content/historical/EQUITIES/{}/{}/cm{}bhav.csv.zip",
+        d.format("%Y"),
+        d.format("%b").to_string().to_uppercase(),
+        d.format("%d%b%Y").to_string().to_uppercase()
+    );
+    let bytes = fetch_bytes(client, &url, Some(crate::common::NSE_ALL_REPORTS_URL)).await?;
+    read_first_text_file_from_zip(bytes)
+}
+
+/// Fetches the full-market "security-wise bhavcopy with delivery" CSV for a date.
+///
+/// One request returns OHLC, volume, turnover, trades, delivery quantity and
+/// delivery percentage for every listed security (unlike
+/// [`deliverable_position_data`], which is per symbol).
+pub async fn delivery_bhavcopy(client: &Client, date: &str) -> FinanceResult<Bytes> {
+    let d = parse_date_robust(date)?;
+    let url = format!(
+        "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{}.csv",
+        d.format("%d%m%Y")
+    );
+    fetch_bytes(client, &url, Some(crate::common::NSE_ALL_REPORTS_URL)).await
+}
+
+/// Fetches the security-wise delivery position file (`MTO_DDMMYYYY.DAT`) for a date.
+///
+/// The raw `.DAT` is returned; [`crate::common::mto_to_csv`] normalises it.
+pub async fn mto_delivery(client: &Client, date: &str) -> FinanceResult<Bytes> {
+    let d = parse_date_robust(date)?;
+    let url = format!(
+        "https://nsearchives.nseindia.com/archives/equities/mto/MTO_{}.DAT",
+        d.format("%d%m%Y")
+    );
+    fetch_bytes(client, &url, Some(crate::common::NSE_ALL_REPORTS_URL)).await
+}
+
+/// Fetches NSCCL's daily EWMA volatility file (`CMVOLT`) for a date.
+///
+/// Columns include the underlying close, log return and the daily/annualised
+/// volatility NSE uses as an input to margining.
+pub async fn daily_volatility(client: &Client, date: &str) -> FinanceResult<Bytes> {
+    let d = parse_date_robust(date)?;
+    let url = format!(
+        "https://nsearchives.nseindia.com/archives/nsccl/volt/CMVOLT_{}.CSV",
+        d.format("%d%m%Y")
+    );
+    fetch_bytes(client, &url, Some(crate::common::NSE_ALL_REPORTS_URL)).await
+}
+
+/// Fetches the consolidated daily surveillance indicator file (`REG1_IND`) for a date.
+///
+/// One row per security with its GSM stage, long/short-term ASM, ESM, pledge
+/// and similar flags, which makes it usable as a daily point-in-time archive.
+pub async fn surveillance_indicators(client: &Client, date: &str) -> FinanceResult<Bytes> {
+    let d = parse_date_robust(date)?;
+    let url = format!(
+        "https://nsearchives.nseindia.com/content/cm/REG1_IND{}.csv",
+        d.format("%d%m%y")
+    );
+    fetch_bytes(client, &url, Some(crate::common::NSE_ALL_REPORTS_URL)).await
+}
+
 /// Fetches historical price and volume data for a given security.
 pub async fn price_volume_data(
     client: &Client,

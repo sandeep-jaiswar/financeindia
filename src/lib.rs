@@ -12,6 +12,7 @@ use std::sync::{OnceLock, RwLock};
 
 mod archive;
 mod async_client;
+mod bse;
 mod commodities;
 mod common;
 mod corporate;
@@ -489,7 +490,8 @@ impl FinanceClient {
     /// Returns participant wise trading volumes for a given date.
     fn get_participant_volume(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
         let csv_str = fetch_py!(self, py, derivatives::participant_volume, &date)?;
-        Ok(common::parse_csv_to_py(py, &csv_str)?)
+        // The file starts with a report title line; skip it so the real header is used.
+        common::parse_participant_csv_to_py(py, &csv_str)
     }
 
     /// Returns client wise OI limits (LST) for a given date.
@@ -680,6 +682,185 @@ impl FinanceClient {
 
     fn get_oi_limits_cli_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
         let bytes = fetch_py!(self, py, derivatives::oi_client_limits, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the legacy (pre-UDiFF) equity bhavcopy for a date (1994-11-03 to 2024-07-05).
+    fn bhav_copy_equities_legacy(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::bhav_copy_equities_legacy, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::bhav_copy_equities_legacy`].
+    fn bhav_copy_equities_legacy_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::bhav_copy_equities_legacy, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the legacy (pre-UDiFF) F&O bhavcopy for a date (2000-06-12 to 2024-07-05).
+    fn bhav_copy_fo_legacy(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, derivatives::bhav_copy_fo_legacy, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::bhav_copy_fo_legacy`].
+    fn bhav_copy_fo_legacy_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, derivatives::bhav_copy_fo_legacy, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the full-market bhavcopy with delivery quantity and delivery % for a date.
+    fn get_delivery_bhavcopy(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::delivery_bhavcopy, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_delivery_bhavcopy`].
+    fn get_delivery_bhavcopy_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::delivery_bhavcopy, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the security-wise delivery position (MTO) for a date, normalised to named columns.
+    fn get_mto_delivery(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::mto_delivery, &date)?;
+        common::parse_mto_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_mto_delivery`].
+    fn get_mto_delivery_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::mto_delivery, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns NSCCL's daily EWMA volatility file (CMVOLT) for a date.
+    fn get_daily_volatility(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::daily_volatility, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_daily_volatility`].
+    fn get_daily_volatility_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::daily_volatility, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the consolidated daily surveillance indicators (GSM, ASM, ESM, pledge, ...) for a date.
+    fn get_surveillance_indicators(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::surveillance_indicators, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_surveillance_indicators`].
+    fn get_surveillance_indicators_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, equities::surveillance_indicators, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns participant-wise open interest (Client, DII, FII, Pro, TOTAL) for a date.
+    fn get_participant_oi(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, derivatives::participant_oi, &date)?;
+        common::parse_participant_csv_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_participant_oi`].
+    fn get_participant_oi_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, derivatives::participant_oi, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the market-wide position limit (MWPL) report for a date.
+    fn get_mwpl(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, derivatives::mwpl, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_mwpl`].
+    fn get_mwpl_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, derivatives::mwpl, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the current F&O lot-size table (one column per expiry month).
+    fn get_fo_lot_sizes(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, derivatives::fo_lot_sizes)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_fo_lot_sizes`].
+    fn get_fo_lot_sizes_raw(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, derivatives::fo_lot_sizes)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the end-of-day close file for all NSE indices (with P/E, P/B, yield) for a date.
+    fn get_index_close_all(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, indices::index_close_all, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_index_close_all`].
+    fn get_index_close_all_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, indices::index_close_all, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns corporate actions with ex-dates inside a date range.
+    fn get_corporate_actions_range(
+        &self,
+        py: Python<'_>,
+        from_date: String,
+        to_date: String,
+    ) -> PyResult<PyObject> {
+        let json_bytes = fetch_py!(
+            self,
+            py,
+            corporate::corporate_actions_range,
+            &from_date,
+            &to_date
+        )?;
+        let value = common::parse_json_value(&json_bytes)?;
+        Ok(to_py_obj(py, value)?)
+    }
+
+    /// Raw bytes variant of [`Self::get_corporate_actions_range`].
+    fn get_corporate_actions_range_raw(
+        &self,
+        py: Python<'_>,
+        from_date: String,
+        to_date: String,
+    ) -> PyResult<PyObject> {
+        let bytes = fetch_py!(
+            self,
+            py,
+            corporate::corporate_actions_range,
+            &from_date,
+            &to_date
+        )?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the BSE cash-market UDiFF bhavcopy for a date.
+    fn get_bse_bhavcopy(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, bse::bse_bhavcopy, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_bse_bhavcopy`].
+    fn get_bse_bhavcopy_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, bse::bse_bhavcopy, &date)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+
+    /// Returns the BSE derivatives UDiFF bhavcopy for a date.
+    fn get_bse_derivatives_bhavcopy(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, bse::bse_derivatives_bhavcopy, &date)?;
+        common::parse_csv_clean_to_py(py, &bytes)
+    }
+
+    /// Raw bytes variant of [`Self::get_bse_derivatives_bhavcopy`].
+    fn get_bse_derivatives_bhavcopy_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
+        let bytes = fetch_py!(self, py, bse::bse_derivatives_bhavcopy, &date)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
     }
 
