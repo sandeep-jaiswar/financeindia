@@ -21,7 +21,7 @@
 - [Why financeindia?](#why-financeindia)
 - [Installation](#installation)
 - [Quick Start](#quickstart)
-- [Supported Endpoints](#supported-endpoints-42)
+- [Supported Endpoints](#supported-endpoints-55)
 - [Performance](#performance)
 - [Use Cases](#use-cases)
 - [Comparison with Alternatives](#comparison-with-alternatives)
@@ -82,7 +82,7 @@ if results:
     print(financial_details) # Highly granular financial data points
 ```
 
-## Supported Endpoints (42+)
+## Supported Endpoints (55+)
 
 `financeindia` provides exhaustive coverage of NSE data. Methods return typed PyO3 model classes (attribute-accessible objects) and, when applicable, lists of those model instances (e.g., `MarketStatusResponse`, `MarketStatus`, `FiiDiiActivity`, `ASMStock`, `GSMStock`, `Holiday`, `EquityInfo`). See [tests/test_client.py:13](tests/test_client.py#L13) as an example.
 
@@ -147,6 +147,46 @@ if results:
 - `get_financial_details(xbrl_url)`: Deep-dive into XBRL filings (500+ data points).
 - `get_insider_trades(from, to)`: Detailed PIT (Prohibition of Insider Trading) disclosures.
 
+### 🗄️ Research Data & Historical Archives
+
+Daily files for building point-in-time datasets for backtests. Unless noted below,
+each method takes a date (`DD-MM-YYYY`, `YYYY-MM-DD`, `DD-Mon-YYYY`) and has a
+`_raw` (bytes) variant, plus a Polars `_df` variant on the sync client. Parsed
+results of these daily CSV methods are `{column: [values]}` dicts with trimmed
+headers and equal-length columns.
+
+Exceptions: `get_fo_lot_sizes()` takes no date (it is a current snapshot), and
+`get_corporate_actions_range(from_date, to_date)` takes two dates and returns a
+list of row dictionaries.
+
+- `bhav_copy_fo_legacy(date)`: Pre-UDiFF F&O bhavcopy, **2000-06-12 to 2024-07-05**. For later dates use `bhav_copy_derivatives`.
+- `bhav_copy_equities_legacy(date)`: Pre-UDiFF equity bhavcopy, **1994-11-03 to 2024-07-05**. For later dates use `bhav_copy_equities`.
+- `get_delivery_bhavcopy(date)`: Whole-market bhavcopy with delivery quantity and delivery % (one request for every security).
+- `get_mto_delivery(date)`: Security-wise delivery position (MTO), normalised to named columns.
+- `get_daily_volatility(date)`: NSCCL's daily EWMA volatility file (CMVOLT).
+- `get_surveillance_indicators(date)`: Consolidated daily GSM / ASM / ESM / pledge flags, usable as a daily point-in-time archive.
+- `get_participant_oi(date)`: Participant-wise open interest (Client, DII, FII, Pro).
+- `get_mwpl(date)`: Market-wide position limit report and next-day status.
+- `get_fo_lot_sizes()`: Current lot-size table (a snapshot; NSE publishes no dated history, so snapshot it daily or read `NewBrdLotQty` from UDiFF bhavcopies).
+- `get_index_close_all(date)`: End-of-day close, P/E, P/B and yield for every NSE index.
+- `get_corporate_actions_range(from, to)`: Corporate actions by ex-date range. `subject` is free text; NSE publishes no adjustment factors.
+- `get_bse_bhavcopy(date)` / `get_bse_derivatives_bhavcopy(date)`: BSE UDiFF bhavcopies (same 34-column schema as NSE). A date with no file raises `StatusCodeError(404)`.
+
+```python
+client = financeindia.FinanceClient()
+
+# One request per day -> delivery % for every listed stock
+deliv = client.get_delivery_bhavcopy_df("30-07-2026")
+
+# Stitch a continuous F&O history across the 2024 format change
+old = client.bhav_copy_fo_legacy("15-03-2024")   # legacy columns (SETTLE_PR, ...)
+new = client.bhav_copy_derivatives("30-07-2026", "FO")  # UDiFF columns (SttlmPric, ...)
+```
+
+> **Note:** these are exchange archives that NSE and BSE publish for their own
+> site. Their terms restrict automated collection and redistribution (see the
+> disclaimer at the top). Keep request rates low and do not republish the data.
+
 ## Performance
 
 `financeindia` is built for high-scale quant pipelines:
@@ -182,7 +222,7 @@ See [EXAMPLES.md](EXAMPLES.md) for production-ready code samples.
 | Feature | financeindia | yfinance | pandas_datareader | nsepy |
 |---------|--------------|----------|-------------------|-------|
 | **Speed** | ⚡ Up to 4.6x faster | Medium | Medium | Slow |
-| **NSE Coverage** | ✅ 42+ endpoints | ⚠️ Limited | ⚠️ Limited | ✅ Good |
+| **NSE Coverage** | ✅ 55+ endpoints | ⚠️ Limited | ⚠️ Limited | ✅ Good |
 | **Option Chains** | ✅ Real-time | ❌ No | ❌ No | ✅ Yes |
 | **F&O Data** | ✅ Full | ❌ No | ❌ No | ⚠️ Partial |
 | **XBRL Financials** | ✅ Parsed | ❌ No | ❌ No | ❌ No |

@@ -1,4 +1,6 @@
-use crate::common::{fetch_bytes, parse_date_robust, read_first_text_file_from_zip};
+use crate::common::{
+    fetch_bytes, parse_date_robust, read_first_text_file_from_zip, read_zip_entry_with_extension,
+};
 use crate::error::{FinanceError, FinanceResult};
 use bytes::Bytes;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -40,6 +42,75 @@ pub async fn bhav_copy_derivatives(
     )
     .await?;
     read_first_text_file_from_zip(bytes)
+}
+
+/// Fetches the legacy (pre-UDiFF) F&O Bhavcopy for a given date.
+///
+/// NSE served this format from 2000-06-12 until 2024-07-05; later dates return
+/// HTTP 404 (use [`bhav_copy_derivatives`] for UDiFF instead). The two formats
+/// overlap from 2024-01-01 to 2024-07-05, which is handy for regression tests.
+pub async fn bhav_copy_fo_legacy(client: &Client, date: &str) -> FinanceResult<Bytes> {
+    let d = parse_date_robust(date)?;
+    let url = format!(
+        "https://nsearchives.nseindia.com/content/historical/DERIVATIVES/{}/{}/fo{}bhav.csv.zip",
+        d.format("%Y"),
+        d.format("%b").to_string().to_uppercase(),
+        d.format("%d%b%Y").to_string().to_uppercase()
+    );
+    let bytes = fetch_bytes(
+        client,
+        &url,
+        Some("https://www.nseindia.com/all-reports-derivatives"),
+    )
+    .await?;
+    read_first_text_file_from_zip(bytes)
+}
+
+/// Fetches participant-wise open interest (CSV, with a title line) for a given date.
+pub async fn participant_oi(client: &Client, date: &str) -> FinanceResult<Bytes> {
+    let d = parse_date_robust(date)?;
+    let url = format!(
+        "https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_{}.csv",
+        d.format("%d%m%Y")
+    );
+    fetch_bytes(
+        client,
+        &url,
+        Some("https://www.nseindia.com/all-reports-derivatives"),
+    )
+    .await
+}
+
+/// Fetches the market-wide position limit (MWPL) report for a given date.
+///
+/// NSE zips a CSV and an XML; the CSV is returned. Only stocks whose open
+/// interest is near the limit are listed, with the "Limit for Next Day" status.
+pub async fn mwpl(client: &Client, date: &str) -> FinanceResult<Bytes> {
+    let d = parse_date_robust(date)?;
+    let url = format!(
+        "https://nsearchives.nseindia.com/archives/nsccl/mwpl/combineoi_{}.zip",
+        d.format("%d%m%Y")
+    );
+    let bytes = fetch_bytes(
+        client,
+        &url,
+        Some("https://www.nseindia.com/all-reports-derivatives"),
+    )
+    .await?;
+    read_zip_entry_with_extension(bytes, ".csv")
+}
+
+/// Fetches the current F&O lot-size table (`fo_mktlots.csv`).
+///
+/// This is a snapshot with one column per expiry month. NSE publishes no dated
+/// history; take daily snapshots or use `NewBrdLotQty` from UDiFF bhavcopies.
+pub async fn fo_lot_sizes(client: &Client) -> FinanceResult<Bytes> {
+    fetch_bytes(
+        client,
+        "https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv",
+        Some("https://www.nseindia.com/all-reports-derivatives"),
+    )
+    .await
 }
 
 /// Fetches the option chain for a given symbol.

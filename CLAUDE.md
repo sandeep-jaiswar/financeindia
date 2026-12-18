@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`financeindia` is a high-performance Python library written in Rust (PyO3) for fetching Indian financial market data (NSE). It provides both synchronous and asynchronous clients with 42+ API endpoints covering equities, derivatives, indices, corporate actions, and more.
+`financeindia` is a high-performance Python library written in Rust (PyO3) for fetching Indian financial market data (NSE). It provides both synchronous and asynchronous clients with 55+ API endpoints covering equities, derivatives, indices, corporate actions, and more.
 
 ## Development Commands
 
