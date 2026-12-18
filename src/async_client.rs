@@ -64,6 +64,18 @@ macro_rules! dispatch_async {
     }};
 }
 
+/// Like `dispatch_async!` but without the NSE session refresh, for non-NSE hosts
+/// (BSE) that must keep working when NSE is blocked or unreachable.
+macro_rules! dispatch_async_no_session {
+    ($self:expr, $py:expr, $client:ident, $body:expr) => {{
+        let $client = $self.client.clone();
+        future_into_py($py, async move {
+            let $client = &$client;
+            $body
+        })
+    }};
+}
+
 #[pymethods]
 impl AsyncFinanceClient {
     #[new]
@@ -812,7 +824,7 @@ impl AsyncFinanceClient {
 
     /// Returns the BSE cash-market UDiFF bhavcopy for a date.
     fn get_bse_bhavcopy<'py>(&self, py: Python<'py>, date: String) -> PyResult<Bound<'py, PyAny>> {
-        dispatch_async!(self, py, client, {
+        dispatch_async_no_session!(self, py, client, {
             let bytes = crate::bse::bse_bhavcopy(client, &date).await?;
             Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
         })
@@ -823,7 +835,7 @@ impl AsyncFinanceClient {
         py: Python<'py>,
         date: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        dispatch_async!(self, py, client, {
+        dispatch_async_no_session!(self, py, client, {
             let bytes = crate::bse::bse_bhavcopy(client, &date).await?;
             Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
         })
@@ -835,7 +847,7 @@ impl AsyncFinanceClient {
         py: Python<'py>,
         date: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        dispatch_async!(self, py, client, {
+        dispatch_async_no_session!(self, py, client, {
             let bytes = crate::bse::bse_derivatives_bhavcopy(client, &date).await?;
             Python::with_gil(|py| crate::common::parse_csv_clean_to_py(py, &bytes))
         })
@@ -846,7 +858,7 @@ impl AsyncFinanceClient {
         py: Python<'py>,
         date: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        dispatch_async!(self, py, client, {
+        dispatch_async_no_session!(self, py, client, {
             let bytes = crate::bse::bse_derivatives_bhavcopy(client, &date).await?;
             Python::with_gil(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()))
         })

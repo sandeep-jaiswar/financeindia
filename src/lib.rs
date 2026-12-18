@@ -51,6 +51,15 @@ macro_rules! fetch_py {
     }};
 }
 
+/// Like `fetch_py!` but without the NSE session refresh, for non-NSE hosts (BSE)
+/// that must keep working when NSE is blocked or unreachable.
+macro_rules! fetch_py_no_session {
+    ($self:expr, $py:expr, $func:path $(, $arg:expr)*) => {{
+        let client = $self.client.clone();
+        $py.allow_threads(|| runtime().block_on(async move { $func(&client $(, $arg)*).await }))
+    }};
+}
+
 /// Helper to convert recursive serde_json::Value to PyObject using Bound types for efficiency.
 fn to_py_obj(py: Python<'_>, value: serde_json::Value) -> PyResult<PyObject> {
     match value {
@@ -842,25 +851,25 @@ impl FinanceClient {
 
     /// Returns the BSE cash-market UDiFF bhavcopy for a date.
     fn get_bse_bhavcopy(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
-        let bytes = fetch_py!(self, py, bse::bse_bhavcopy, &date)?;
+        let bytes = fetch_py_no_session!(self, py, bse::bse_bhavcopy, &date)?;
         common::parse_csv_clean_to_py(py, &bytes)
     }
 
     /// Raw bytes variant of [`Self::get_bse_bhavcopy`].
     fn get_bse_bhavcopy_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
-        let bytes = fetch_py!(self, py, bse::bse_bhavcopy, &date)?;
+        let bytes = fetch_py_no_session!(self, py, bse::bse_bhavcopy, &date)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
     }
 
     /// Returns the BSE derivatives UDiFF bhavcopy for a date.
     fn get_bse_derivatives_bhavcopy(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
-        let bytes = fetch_py!(self, py, bse::bse_derivatives_bhavcopy, &date)?;
+        let bytes = fetch_py_no_session!(self, py, bse::bse_derivatives_bhavcopy, &date)?;
         common::parse_csv_clean_to_py(py, &bytes)
     }
 
     /// Raw bytes variant of [`Self::get_bse_derivatives_bhavcopy`].
     fn get_bse_derivatives_bhavcopy_raw(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
-        let bytes = fetch_py!(self, py, bse::bse_derivatives_bhavcopy, &date)?;
+        let bytes = fetch_py_no_session!(self, py, bse::bse_derivatives_bhavcopy, &date)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
     }
 

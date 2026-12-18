@@ -9,6 +9,8 @@ the stub file bundled with the package.
 import re
 from pathlib import Path
 
+import pytest
+
 import financeindia
 
 STUB_PATH = Path(financeindia.__file__).parent / "financeindia.pyi"
@@ -140,14 +142,14 @@ def test_research_endpoints_declared_in_stub():
         )
 
 
-def test_research_endpoints_validate_dates_before_any_network_call():
+def test_bse_endpoints_validate_dates_without_network():
+    # BSE methods do not refresh the NSE session, so date validation is purely local.
     client = financeindia.FinanceClient()
-    # An unparseable date must fail validation locally (fast) on every dated endpoint.
-    for name, arg in RESEARCH_ENDPOINTS:
-        if arg != "date":
-            continue
-        try:
-            getattr(client, name)("not-a-date")
-        except financeindia.FinanceException:
-            continue
-        raise AssertionError(f"{name} accepted an invalid date")
+    for name in ("get_bse_bhavcopy", "get_bse_derivatives_bhavcopy"):
+        for suffix in ("", "_raw"):
+            with pytest.raises(financeindia.FinanceException) as exc:
+                getattr(client, name + suffix)("not-a-date")
+            assert not isinstance(
+                exc.value,
+                (financeindia.HTTPError, financeindia.ConnectionError, financeindia.TimeoutError),
+            ), f"{name}{suffix} hit the network instead of validating the date"

@@ -149,10 +149,15 @@ if results:
 
 ### 🗄️ Research Data & Historical Archives
 
-Daily files for building point-in-time datasets for backtests. Each method takes a
-date (`DD-MM-YYYY`, `YYYY-MM-DD`, `DD-Mon-YYYY`) and has a `_raw` (bytes) variant,
-plus a Polars `_df` variant on the sync client. Parsed results are
-`{column: [values]}` dicts with trimmed headers and equal-length columns.
+Daily files for building point-in-time datasets for backtests. Unless noted below,
+each method takes a date (`DD-MM-YYYY`, `YYYY-MM-DD`, `DD-Mon-YYYY`) and has a
+`_raw` (bytes) variant, plus a Polars `_df` variant on the sync client. Parsed
+results of these daily CSV methods are `{column: [values]}` dicts with trimmed
+headers and equal-length columns.
+
+Exceptions: `get_fo_lot_sizes()` takes no date (it is a current snapshot), and
+`get_corporate_actions_range(from_date, to_date)` takes two dates and returns a
+list of row dictionaries.
 
 - `bhav_copy_fo_legacy(date)`: Pre-UDiFF F&O bhavcopy, **2000-06-12 to 2024-07-05**. For later dates use `bhav_copy_derivatives`.
 - `bhav_copy_equities_legacy(date)`: Pre-UDiFF equity bhavcopy, **1994-11-03 to 2024-07-05**. For later dates use `bhav_copy_equities`.

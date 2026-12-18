@@ -244,3 +244,24 @@ def test_research_df_wrappers(client):
     pytest.importorskip("polars")
     df = client.get_delivery_bhavcopy_df(RESEARCH_DATE)
     assert df.height > 1000 and "DELIV_PER" in df.columns
+
+
+def test_research_endpoints_reject_invalid_dates():
+    """Integration check (touches NSE for the session refresh): an unparseable
+    date must surface as a validation failure, not a transport error."""
+    client = financeindia.FinanceClient()
+    transport = (financeindia.HTTPError, financeindia.ConnectionError, financeindia.TimeoutError)
+    for name in (
+        "bhav_copy_fo_legacy",
+        "bhav_copy_equities_legacy",
+        "get_delivery_bhavcopy",
+        "get_mto_delivery",
+        "get_daily_volatility",
+        "get_surveillance_indicators",
+        "get_participant_oi",
+        "get_mwpl",
+        "get_index_close_all",
+    ):
+        with pytest.raises(financeindia.FinanceException) as exc:
+            getattr(client, name)("not-a-date")
+        assert not isinstance(exc.value, transport), f"{name}: {exc.value!r}"
