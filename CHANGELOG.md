@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0](https://github.com/sandeep-jaiswar/financeindia/compare/v0.4.0...v0.5.0) (2026-12-18)
+
+
+### Features
+
+* add research-data endpoints for NSE and BSE archives ([3b2f2ff](https://github.com/sandeep-jaiswar/financeindia/commit/3b2f2ffa31110d043782ed26acab9575e6bd7d01))
+
+
+### Bug Fixes
+
+* skip NSE session refresh for BSE endpoints and tighten tests and docs ([d82726a](https://github.com/sandeep-jaiswar/financeindia/commit/d82726a24f49f905d9b049c6c66f8b62856bd487))
+
 ## [0.4.0](https://github.com/sandeep-jaiswar/financeindia/compare/v0.3.1...v0.4.0) (2026-11-30)
 
 
