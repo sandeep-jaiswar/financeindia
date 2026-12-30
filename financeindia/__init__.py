@@ -51,6 +51,34 @@ FinanceClient.get_mcx_bhavcopy = _mcx_sync
 AsyncFinanceClient.get_mcx_bhavcopy = _mcx_async
 
 
+# Column order for methods that return model objects, which Polars cannot unpack.
+_MODEL_COLUMNS = {
+    "get_market_status": ("market", "status", "last_update_time", "index"),
+    "get_fii_dii_activity": ("category", "date", "buy_value", "sell_value", "net_value"),
+    "price_volume_data": (
+        "symbol", "series", "date", "prev_close", "open_price", "high_price",
+        "low_price", "last_price", "close_price", "average_price",
+        "total_traded_quantity", "turnover", "no_of_trades",
+    ),
+    "get_equity_list": (
+        "symbol", "company_name", "series", "listing_date", "paid_up_value",
+        "market_lot", "isin", "face_value",
+    ),
+}
+
+
+def _to_df(method_name, data):
+    columns = _MODEL_COLUMNS.get(method_name)
+    if columns:
+        rows = data.market_state if method_name == "get_market_status" else data
+        return pl.DataFrame({c: [getattr(row, c) for row in rows] for c in columns})
+    if method_name == "get_insider_trades":
+        data = data["data"]  # the rest of the payload is a list of filter names
+    if isinstance(data, list):
+        return pl.from_dicts(data, infer_schema_length=None) if data else pl.DataFrame()
+    return pl.from_dict(data)
+
+
 def _create_df_wrapper(method_name, is_async=False):
     if is_async:
         async def async_wrapper(self, *args, **kwargs):
@@ -58,7 +86,7 @@ def _create_df_wrapper(method_name, is_async=False):
                 raise ImportError("polars is required for _df methods. Install with 'pip install polars'")
             method = getattr(self, method_name)
             data = await method(*args, **kwargs)
-            return pl.from_records(data) if isinstance(data, list) else pl.from_dict(data)
+            return _to_df(method_name, data)
         return async_wrapper
     else:
         def sync_wrapper(self, *args, **kwargs):
@@ -66,7 +94,7 @@ def _create_df_wrapper(method_name, is_async=False):
                 raise ImportError("polars is required for _df methods. Install with 'pip install polars'")
             method = getattr(self, method_name)
             data = method(*args, **kwargs)
-            return pl.from_records(data) if isinstance(data, list) else pl.from_dict(data)
+            return _to_df(method_name, data)
         return sync_wrapper
 
 # List of methods that return tabular data suitable for Polars

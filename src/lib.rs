@@ -23,6 +23,7 @@ mod error;
 mod indices;
 mod models;
 mod slb;
+mod span;
 mod streaming;
 
 use crate::error::FinanceResult;
@@ -380,7 +381,7 @@ impl FinanceClient {
         Ok(to_py_obj(py, value)?)
     }
 
-    /// Returns Total Returns Index (TRI) historical data.
+    /// Raises `DataError`: NSE no longer serves Total Returns Index (TRI) history.
     fn get_total_returns_index(
         &self,
         py: Python<'_>,
@@ -388,7 +389,7 @@ impl FinanceClient {
         from_date: String,
         to_date: String,
     ) -> PyResult<PyObject> {
-        let json_bytes = fetch_py!(
+        let json_bytes = fetch_py_no_session!(
             self,
             py,
             indices::total_returns_index,
@@ -436,10 +437,10 @@ impl FinanceClient {
         Ok(to_py_obj(py, value)?)
     }
 
-    /// Returns the SPAN margins for a given date.
+    /// Returns the SPAN risk arrays for a given date, one row per contract.
     fn get_span_margins(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
-        let csv_str = fetch_py!(self, py, derivatives::span_margins, &date)?;
-        Ok(common::parse_csv_to_py(py, &csv_str)?)
+        let xml = fetch_py!(self, py, derivatives::span_margins, &date)?;
+        py.allow_threads(|| span::parse_span(&xml))?.into_py(py)
     }
 
     /// Returns upcoming corporate actions like dividends, splits, etc.
@@ -509,12 +510,12 @@ impl FinanceClient {
         Ok(lst_content.into_py_any(py)?)
     }
 
-    /// Returns Additional Surveillance Measure (ASM) stocks.
+    /// Returns long-term and short-term Additional Surveillance Measure (ASM) stocks.
     fn get_asm_stocks(&self, py: Python<'_>) -> PyResult<PyObject> {
         let json_bytes = fetch_py!(self, py, equities::asm_stocks)?;
         let response: models::ASMResponse = serde_json::from_slice(&json_bytes)
             .map_err(|e| PyErr::from(crate::error::FinanceError::Json(e)))?;
-        Ok(common::to_py_list(py, response.longterm.data)?)
+        Ok(common::to_py_list(py, response.into_stocks())?)
     }
 
     /// Returns Graded Surveillance Measure (GSM) stocks.

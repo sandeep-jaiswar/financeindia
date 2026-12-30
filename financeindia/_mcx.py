@@ -51,9 +51,12 @@ def _parse_date(date_str: str) -> str:
     clean = date_str.replace("/", "-").replace("\\", "-")
     for fmt in _DATE_FORMATS:
         try:
-            return datetime.datetime.strptime(clean, fmt).date().strftime("%d/%m/%Y")
+            parsed = datetime.datetime.strptime(clean, fmt).date()
         except ValueError:
             continue
+        # Same bound as Rust: "20010101" also matches DDMMYYYY as year 0101.
+        if 1900 <= parsed.year <= 2100:
+            return parsed.strftime("%d/%m/%Y")
     raise DataError(
         "Invalid date format: '{}'. Supported formats include DD-MM-YYYY, "
         "YYYY-MM-DD, DD-Mon-YYYY.".format(date_str)

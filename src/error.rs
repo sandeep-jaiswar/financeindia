@@ -43,6 +43,8 @@ pub enum FinanceError {
     RateLimited(Option<u64>),
     #[error("Invalid input: {0}")]
     Validation(String),
+    #[error("Data error: {0}")]
+    Data(String),
     #[error("Network error: {0}")]
     Network(String),
     #[error("HTTP status error: {0}")]
@@ -131,6 +133,7 @@ impl From<FinanceError> for PyErr {
             FinanceError::Validation(msg) => {
                 add_original_error(ValidationError::new_err(msg.clone()), msg)
             }
+            FinanceError::Data(msg) => add_original_error(DataError::new_err(msg.clone()), msg),
             FinanceError::Network(msg) => {
                 add_original_error(NetworkError::new_err(msg.clone()), msg)
             }

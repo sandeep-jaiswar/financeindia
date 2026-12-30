@@ -1,5 +1,5 @@
 use crate::common::{fetch_bytes, parse_date_range, parse_date_robust};
-use crate::error::FinanceResult;
+use crate::error::{FinanceError, FinanceResult};
 use bytes::Bytes;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Client;
@@ -103,28 +103,21 @@ pub async fn india_vix_history(
     .await
 }
 
-/// Fetches Total Returns Index (TRI) historical values.
+/// Total Returns Index (TRI) history, which currently has no working source.
 ///
-/// Delegates to `index_history` with the `tri=true` query parameter.
+/// NSE's `indicesHistory` endpoint ignores `tri=true` and answers with the plain
+/// price index, so this reports an error instead of passing that off as TRI.
 pub async fn total_returns_index(
-    client: &Client,
+    _client: &Client,
     index: &str,
     from_date: &str,
     to_date: &str,
 ) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(index, "index", 50)?;
-    let (from, to) = parse_date_range(from_date, to_date)?;
-    let encoded_index = utf8_percent_encode(index, NON_ALPHANUMERIC).to_string();
-    let url = format!(
-        "https://www.nseindia.com/api/historicalOR/indicesHistory?indexType={}&from={}&to={}&tri=true",
-        encoded_index,
-        from.format(crate::common::NSE_DATE_FMT),
-        to.format(crate::common::NSE_DATE_FMT)
-    );
-    fetch_bytes(
-        client,
-        &url,
-        Some("https://www.nseindia.com/reports-indices-historical-index-data"),
-    )
-    .await
+    parse_date_range(from_date, to_date)?;
+    Err(FinanceError::Data(format!(
+        "Total returns data for '{}' is unavailable: NSE returns the price index instead. \
+         Use get_index_history for price index values.",
+        index
+    )))
 }

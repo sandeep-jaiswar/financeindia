@@ -64,13 +64,33 @@ pub struct ASMStock {
     pub indicator: Option<String>,
     #[serde(rename = "asmTime")]
     pub time: Option<String>,
+    /// `"long"` or `"short"`: which ASM framework the stock is listed under.
+    #[serde(skip_deserializing)]
+    pub term: Option<String>,
 }
 
-/// Wrapper for ASM API response (NSE returns {"longterm": {"data": [...]}})
+/// Wrapper for ASM API response
+/// (NSE returns {"longterm": {"data": [...]}, "shortterm": {"data": [...]}})
 #[pyclass(get_all)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct ASMResponse {
     pub longterm: ASMDataWrapper,
+    pub shortterm: ASMDataWrapper,
+}
+
+impl ASMResponse {
+    /// Long-term stocks followed by short-term ones, each tagged with its term.
+    pub fn into_stocks(self) -> Vec<ASMStock> {
+        let tag = |list: ASMDataWrapper, term: &'static str| {
+            list.data.into_iter().map(move |mut stock| {
+                stock.term = Some(term.to_string());
+                stock
+            })
+        };
+        tag(self.longterm, "long")
+            .chain(tag(self.shortterm, "short"))
+            .collect()
+    }
 }
 
 #[pyclass(get_all)]
@@ -120,4 +140,23 @@ pub struct PriceVolumeRow {
     pub turnover: Option<f64>,
     /// Trade counts are integers (NSE may emit a `.0` float suffix).
     pub no_of_trades: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asm_keeps_long_and_short_term_stocks() {
+        let json =
+            r#"{"longterm":{"data":[{"symbol":"AAA"}]},"shortterm":{"data":[{"symbol":"BBB"}]}}"#;
+        let stocks = serde_json::from_str::<ASMResponse>(json)
+            .unwrap()
+            .into_stocks();
+        let pairs: Vec<_> = stocks
+            .iter()
+            .map(|s| (s.symbol.as_deref().unwrap(), s.term.as_deref().unwrap()))
+            .collect();
+        assert_eq!(pairs, [("AAA", "long"), ("BBB", "short")]);
+    }
 }
