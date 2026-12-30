@@ -1,6 +1,6 @@
 use crate::error::{self, FinanceError, FinanceResult};
 use bytes::Bytes;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use reqwest::Client;
@@ -17,6 +17,11 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_RESPONSE_SIZE: usize = 50 * 1024 * 1024;
 pub const MAX_DECOMPRESSED_ENTRY_SIZE: u64 = 50 * 1024 * 1024;
+/// SPAN files decompress to about 48 MB and grow with the number of strikes.
+pub const MAX_SPAN_SIZE: u64 = 256 * 1024 * 1024;
+/// Years accepted from user-supplied dates. Without this bound `20010101` also
+/// matches `DDMMYYYY` as year 0101, and `01-03-26` parses as year 26.
+const VALID_YEARS: std::ops::RangeInclusive<i32> = 1900..=2100;
 const MAX_RETRIES: u32 = 3;
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
 
@@ -140,13 +145,15 @@ pub fn parse_date_robust(date: &str) -> FinanceResult<NaiveDate> {
 
     let clean = date.replace('/', "-").replace('\\', "-");
     for fmt in formats {
-        if let Ok(d) = NaiveDate::parse_from_str(&clean, fmt) {
+        if let Ok(d) = NaiveDate::parse_from_str(&clean, fmt)
+            && VALID_YEARS.contains(&d.year())
+        {
             return Ok(d);
         }
     }
 
-    Err(FinanceError::Runtime(format!(
-        "Invalid date format: '{}'. Supported formats include DD-MM-YYYY, YYYY-MM-DD, DD-Mon-YYYY.",
+    Err(FinanceError::Validation(format!(
+        "Invalid date: '{}'. Use a four-digit year, e.g. DD-MM-YYYY, YYYY-MM-DD, DD-Mon-YYYY.",
         date
     )))
 }
@@ -330,6 +337,26 @@ pub fn parse_json_value(bytes: &[u8]) -> FinanceResult<serde_json::Value> {
     Ok(serde_json::from_slice(bytes)?)
 }
 
+/// Suffixes repeated header names (`A`, `A_2`, `A_3`) so that no column
+/// overwrites another one when the columns become dict entries.
+fn unique_headers<'a>(headers: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let originals: Vec<&str> = headers.collect();
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    originals
+        .iter()
+        .map(|&header| {
+            let mut name = header.to_string();
+            let mut n = 2;
+            while used.contains(&name) || (n > 2 && originals.contains(&name.as_str())) {
+                name = format!("{header}_{n}");
+                n += 1;
+            }
+            used.insert(name.clone());
+            name
+        })
+        .collect()
+}
+
 pub fn parse_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResult<PyObject> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(true)
@@ -348,16 +375,15 @@ pub fn parse_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResult<PyObject> {
 
     for result in reader.records() {
         let record = result.map_err(|e| PyErr::from(FinanceError::Csv(e)))?;
-        for (i, field) in record.iter().enumerate() {
-            if i < columns.len() {
-                columns[i].append(field)?;
-            }
+        // Pad short rows so values stay aligned with their row in every column.
+        for (i, column) in columns.iter().enumerate() {
+            column.append(record.get(i).unwrap_or(""))?;
         }
     }
 
     let dict = pyo3::types::PyDict::new(py);
-    for (i, header) in headers.iter().enumerate() {
-        dict.set_item(header, &columns[i])?;
+    for (header, column) in unique_headers(headers.iter()).iter().zip(&columns) {
+        dict.set_item(header, column)?;
     }
 
     Ok(dict.into_any().unbind())
@@ -413,7 +439,7 @@ pub fn csv_to_columns(csv_bytes: &[u8]) -> FinanceResult<CsvColumns> {
         .filter(|(_, h)| !h.is_empty())
         .map(|(i, _)| i)
         .collect();
-    let headers: Vec<String> = keep.iter().map(|&i| header_record[i].to_string()).collect();
+    let headers = unique_headers(keep.iter().map(|&i| &header_record[i]));
     let mut columns: Vec<Vec<String>> = vec![Vec::new(); keep.len()];
 
     for result in reader.records() {
@@ -506,19 +532,32 @@ pub fn ensure_not_html(bytes: &Bytes, url: &str) -> FinanceResult<()> {
 }
 
 pub fn read_first_text_file_from_zip(bytes: Bytes) -> FinanceResult<Bytes> {
-    read_zip_entry_matching(bytes, None)
+    read_zip_entry_matching(bytes, None, MAX_DECOMPRESSED_ENTRY_SIZE)
+}
+
+/// Like [`read_first_text_file_from_zip`] with a caller-supplied size limit.
+pub fn read_first_file_from_zip_with_limit(bytes: Bytes, limit: u64) -> FinanceResult<Bytes> {
+    read_zip_entry_matching(bytes, None, limit)
 }
 
 /// Reads the first non-directory ZIP entry whose name ends with `extension`
 /// (case-insensitive, e.g. `".csv"`). Used for archives that bundle several
 /// formats of the same report (NSE's MWPL zip holds a CSV *and* an XML).
 pub fn read_zip_entry_with_extension(bytes: Bytes, extension: &str) -> FinanceResult<Bytes> {
-    read_zip_entry_matching(bytes, Some(extension.to_ascii_lowercase()))
+    read_zip_entry_matching(
+        bytes,
+        Some(extension.to_ascii_lowercase()),
+        MAX_DECOMPRESSED_ENTRY_SIZE,
+    )
 }
 
 /// Shared ZIP reader. `extension = None` accepts the first file entry; otherwise
 /// only entries whose name ends with that (lower-case) extension qualify.
-fn read_zip_entry_matching(bytes: Bytes, extension: Option<String>) -> FinanceResult<Bytes> {
+fn read_zip_entry_matching(
+    bytes: Bytes,
+    extension: Option<String>,
+    limit: u64,
+) -> FinanceResult<Bytes> {
     let reader = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(reader)?;
 
@@ -545,7 +584,7 @@ fn read_zip_entry_matching(bytes: Bytes, extension: Option<String>) -> FinanceRe
         if !file.is_dir() && name_matches {
             // Check compressed size as a first sanity check
             let compressed_size = file.compressed_size();
-            if compressed_size > MAX_DECOMPRESSED_ENTRY_SIZE {
+            if compressed_size > limit {
                 return Err(FinanceError::Runtime(format!(
                     "ZIP entry compressed size {} exceeds limit",
                     compressed_size
@@ -553,15 +592,13 @@ fn read_zip_entry_matching(bytes: Bytes, extension: Option<String>) -> FinanceRe
             }
 
             let mut buf = Vec::new();
-            (&mut file)
-                .take(MAX_DECOMPRESSED_ENTRY_SIZE)
-                .read_to_end(&mut buf)?;
-            if buf.len() as u64 >= MAX_DECOMPRESSED_ENTRY_SIZE {
+            (&mut file).take(limit).read_to_end(&mut buf)?;
+            if buf.len() as u64 >= limit {
                 let mut probe = [0u8; 1];
                 if file.read(&mut probe).unwrap_or(0) > 0 {
                     return Err(FinanceError::Runtime(format!(
                         "Decompressed ZIP entry exceeded {} MB limit",
-                        MAX_DECOMPRESSED_ENTRY_SIZE / (1024 * 1024)
+                        limit / (1024 * 1024)
                     )));
                 }
             }
@@ -777,6 +814,39 @@ mod tests {
         assert!(parse_date_robust("01-Jan-2023").is_ok());
         assert!(parse_date_robust("20230101").is_ok());
         assert!(parse_date_robust("invalid").is_err());
+    }
+
+    #[test]
+    fn compact_dates_round_trip_in_both_orders() {
+        let mut day = NaiveDate::from_ymd_opt(1994, 1, 1).unwrap();
+        while day.year() < 2031 {
+            for fmt in ["%Y%m%d", "%d%m%Y"] {
+                let text = day.format(fmt).to_string();
+                assert_eq!(parse_date_robust(&text).unwrap(), day, "{text}");
+            }
+            day = day.succ_opt().unwrap();
+        }
+    }
+
+    #[test]
+    fn implausible_years_are_validation_errors() {
+        for text in ["01-03-26", "26-03-01", "01-01-0101", "not-a-date"] {
+            assert!(
+                matches!(parse_date_robust(text), Err(FinanceError::Validation(_))),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_headers_get_distinct_names() {
+        assert_eq!(
+            unique_headers(["A", "B", "A", "A_2", "A"].into_iter()),
+            ["A", "B", "A_3", "A_2", "A_4"]
+        );
+        let (headers, columns) = csv_to_columns(b"A,A\n1,2\n").unwrap();
+        assert_eq!(headers, ["A", "A_2"]);
+        assert_eq!(columns, [["1"], ["2"]]);
     }
 
     #[test]

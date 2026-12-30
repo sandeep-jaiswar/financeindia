@@ -464,7 +464,7 @@ impl AsyncFinanceClient {
         from_date: String,
         to_date: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        dispatch_async!(self, py, client, {
+        dispatch_async_no_session!(self, py, client, {
             let json_bytes =
                 crate::indices::total_returns_index(&client, &index, &from_date, &to_date).await?;
             Python::with_gil(|py| {
@@ -537,8 +537,12 @@ impl AsyncFinanceClient {
 
     fn get_span_margins<'py>(&self, py: Python<'py>, date: String) -> PyResult<Bound<'py, PyAny>> {
         dispatch_async!(self, py, client, {
-            let csv_str = crate::derivatives::span_margins(&client, &date).await?;
-            Python::with_gil(|py| crate::common::parse_csv_to_py(py, &csv_str))
+            let xml = crate::derivatives::span_margins(&client, &date).await?;
+            // CPU-heavy: keep it off the async workers and outside the GIL.
+            let columns = tokio::task::spawn_blocking(move || crate::span::parse_span(&xml))
+                .await
+                .map_err(|e| crate::error::FinanceError::Runtime(e.to_string()))??;
+            Python::with_gil(|py| columns.into_py(py))
         })
     }
 
@@ -1012,7 +1016,7 @@ impl AsyncFinanceClient {
             Python::with_gil(|py| {
                 let response: crate::models::ASMResponse = serde_json::from_slice(&bytes)
                     .map_err(|e| PyErr::from(crate::error::FinanceError::Json(e)))?;
-                crate::common::to_py_list(py, response.longterm.data)
+                crate::common::to_py_list(py, response.into_stocks())
             })
         })
     }

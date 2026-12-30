@@ -1,5 +1,6 @@
 use crate::common::{
-    fetch_bytes, parse_date_robust, read_first_text_file_from_zip, read_zip_entry_with_extension,
+    fetch_bytes, parse_date_robust, read_first_file_from_zip_with_limit,
+    read_first_text_file_from_zip, read_zip_entry_with_extension,
 };
 use crate::error::{FinanceError, FinanceResult};
 use bytes::Bytes;
@@ -117,20 +118,14 @@ pub async fn fo_lot_sizes(client: &Client) -> FinanceResult<Bytes> {
 ///
 /// Set `is_index = true` for index option chains (e.g. NIFTY), `false` for equity chains.
 ///
-/// Index chains use the current `option-chain-v3` endpoint, which requires an `expiry`
-/// parameter; the nearest expiry is resolved via `option-chain-contract-info`.
-/// Equity chains keep the `option-chain-equities` endpoint.
+/// Both use the `option-chain-v3` endpoint, which requires an `expiry` parameter;
+/// the nearest expiry is resolved via `option-chain-contract-info`. (NSE's older
+/// `option-chain-equities` endpoint now answers with an empty object.)
 pub async fn option_chain(client: &Client, symbol: &str, is_index: bool) -> FinanceResult<Bytes> {
     crate::common::validate_string_param(symbol, "symbol", 20)?;
     let encoded_symbol = utf8_percent_encode(symbol, NON_ALPHANUMERIC).to_string();
 
-    if !is_index {
-        let url = format!(
-            "https://www.nseindia.com/api/option-chain-equities?symbol={}",
-            encoded_symbol
-        );
-        return fetch_bytes(client, &url, Some("https://www.nseindia.com/option-chain")).await;
-    }
+    let chain_type = if is_index { "Indices" } else { "Equity" };
 
     // Resolve the nearest expiry from the contract-info endpoint.
     let contract_url = format!(
@@ -151,7 +146,7 @@ pub async fn option_chain(client: &Client, symbol: &str, is_index: bool) -> Fina
         .and_then(|v| v.as_str())
         .ok_or_else(|| {
             FinanceError::Runtime(format!(
-                "No expiry dates found for index option chain: {}",
+                "No expiry dates found for option chain: {}",
                 symbol
             ))
         })?;
@@ -159,7 +154,8 @@ pub async fn option_chain(client: &Client, symbol: &str, is_index: bool) -> Fina
     crate::common::validate_string_param(expiry, "expiry", 20)?;
 
     let url = format!(
-        "https://www.nseindia.com/api/option-chain-v3?type=Indices&symbol={}&expiry={}",
+        "https://www.nseindia.com/api/option-chain-v3?type={}&symbol={}&expiry={}",
+        chain_type,
         encoded_symbol,
         utf8_percent_encode(expiry, NON_ALPHANUMERIC)
     );
@@ -190,7 +186,7 @@ pub async fn span_margins(client: &Client, date: &str) -> FinanceResult<Bytes> {
         Some("https://www.nseindia.com/all-reports-derivatives"),
     )
     .await?;
-    read_first_text_file_from_zip(bytes)
+    read_first_file_from_zip_with_limit(bytes, crate::common::MAX_SPAN_SIZE)
 }
 
 /// Fetches the F&O security ban list as a CSV for a specific date.
