@@ -62,6 +62,11 @@ def test_fo_sec_ban(client):
     data = client.get_fo_sec_ban()
     assert data is not None
 
+def test_fo_ban_list_has_symbols(client):
+    data = client.get_fo_ban_list("15-03-2024")
+    assert list(data) == ["sr_no", "symbol"]
+    assert "ABFRL" in data["symbol"]
+
 def test_live_currency_market(client):
     data = client.get_live_currency_market()
     assert data is not None

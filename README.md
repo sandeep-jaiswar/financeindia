@@ -125,7 +125,7 @@ if results:
 - `get_option_chain(symbol, is_index)`: Full real-time option chain with Greeks.
 - `bhav_copy_derivatives(date, segment)`: Daily F&O/Currency/Commodity bhavcopy.
 - `get_fo_sec_ban()`: Current F&O ban list (JSON).
-- `get_fo_ban_list(date)`: Historical F&O ban list (CSV).
+- `get_fo_ban_list(date)`: Historical F&O ban list as `sr_no` and `symbol` columns, empty when no stock is banned.
 - `get_span_margins(date)`: SPAN risk arrays, one row per contract with 16 scenario losses (`risk_1` to `risk_16`).
 - `get_oi_limits_cli(date)`: Daily Client wise OI Limit (LST).
 - `get_participant_volume(date)`: Participant wise trading volumes.

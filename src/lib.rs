@@ -491,10 +491,10 @@ impl FinanceClient {
         Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
     }
 
-    /// Returns the F&O security ban list as CSV for a given date.
+    /// Returns the F&O security ban list for a given date as `sr_no` and `symbol` columns.
     fn get_fo_ban_list(&self, py: Python<'_>, date: String) -> PyResult<PyObject> {
-        let csv_str = fetch_py!(self, py, derivatives::fo_sec_ban_csv, &date)?;
-        Ok(common::parse_csv_to_py(py, &csv_str)?)
+        let bytes = fetch_py!(self, py, derivatives::fo_sec_ban_csv, &date)?;
+        common::parse_ban_list_to_py(py, &bytes)
     }
 
     /// Returns participant wise trading volumes for a given date.
