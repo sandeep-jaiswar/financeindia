@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1](https://github.com/sandeep-jaiswar/financeindia/compare/v0.5.0...v0.5.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* correct dates, option chains, ASM, SPAN, TRI and df output ([4afe5a9](https://github.com/sandeep-jaiswar/financeindia/commit/4afe5a94affb827fc4a753cc382e0dd632141528))
+* correct dates, option chains, ASM, SPAN, TRI and df output ([dae6715](https://github.com/sandeep-jaiswar/financeindia/commit/dae671532183ff84c08691a078d39023dfe0c228))
+
 ## [0.5.0](https://github.com/sandeep-jaiswar/financeindia/compare/v0.4.0...v0.5.0) (2026-12-18)
 
 
