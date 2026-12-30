@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2](https://github.com/sandeep-jaiswar/financeindia/compare/v0.5.1...v0.5.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* return stock symbols from get_fo_ban_list ([5ba250f](https://github.com/sandeep-jaiswar/financeindia/commit/5ba250f4bb0dfcb94df59f78af2c4f74250c2d01))
+* return stock symbols from get_fo_ban_list ([a846674](https://github.com/sandeep-jaiswar/financeindia/commit/a846674a732d909c513af8ca0cfb613d46bd3f59))
+
 ## [0.5.1](https://github.com/sandeep-jaiswar/financeindia/compare/v0.5.0...v0.5.1) (2026-12-30)
 
 
