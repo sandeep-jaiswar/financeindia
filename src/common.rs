@@ -472,6 +472,53 @@ pub fn parse_participant_csv_to_py(py: Python<'_>, csv_bytes: &[u8]) -> PyResult
     parse_csv_clean_to_py(py, body)
 }
 
+/// Parses NSE's daily F&O ban list into `sr_no` and `symbol` columns.
+///
+/// The file has a title line instead of a header, followed by `1,ABFRL` style
+/// rows. On days with no banned security the title ends in `NIL` and both
+/// columns are empty.
+pub fn ban_list_to_columns(bytes: &[u8]) -> FinanceResult<CsvColumns> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    if !lines
+        .next()
+        .is_some_and(|title| title.starts_with("Securities in Ban"))
+    {
+        return Err(FinanceError::Data(
+            "F&O ban list title line not found".to_string(),
+        ));
+    }
+
+    let (mut numbers, mut symbols) = (Vec::new(), Vec::new());
+    for line in lines {
+        match line.split_once(',').map(|(n, s)| (n.trim(), s.trim())) {
+            Some((n, symbol)) if n.parse::<u32>().is_ok() && !symbol.is_empty() => {
+                numbers.push(n.to_string());
+                symbols.push(symbol.to_string());
+            }
+            _ => {
+                return Err(FinanceError::Data(format!(
+                    "Unexpected row in F&O ban list: {:?}",
+                    line
+                )));
+            }
+        }
+    }
+    Ok((
+        vec!["sr_no".to_string(), "symbol".to_string()],
+        vec![numbers, symbols],
+    ))
+}
+
+/// Parses the raw F&O ban list into a `{column: [values]}` dict.
+pub fn parse_ban_list_to_py(py: Python<'_>, bytes: &[u8]) -> PyResult<PyObject> {
+    columns_to_py(py, ban_list_to_columns(bytes)?)
+}
+
 /// Header used for the normalised MTO (security-wise delivery) CSV. NSE's own
 /// header row omits the `series` column that every data row carries.
 pub const MTO_HEADER: &str =
@@ -1192,6 +1239,34 @@ Record Type,Sr No,Name of Security,Quantity Traded,Deliverable Quantity(gross ac
         assert_eq!(cols[2], vec!["0AEL31", "1003IIFL29"]);
         assert_eq!(cols[3], vec!["NU", "NC"]);
         assert_eq!(cols[6], vec!["100.00", "100.00"]);
+    }
+
+    #[test]
+    fn ban_list_keeps_symbols() {
+        let file = b"Securities in Ban For Trade Date 15-MAR-2024:\n1,ABFRL\n2,M&M\n";
+        let (headers, columns) = ban_list_to_columns(file).unwrap();
+        assert_eq!(headers, ["sr_no", "symbol"]);
+        assert_eq!(columns, [["1", "2"], ["ABFRL", "M&M"]]);
+    }
+
+    #[test]
+    fn ban_list_without_securities_is_empty() {
+        let file = b"Securities in Ban For Trade Date 28-JUL-2026: NIL\n";
+        let (headers, columns) = ban_list_to_columns(file).unwrap();
+        assert_eq!(headers, ["sr_no", "symbol"]);
+        assert!(columns.iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn unexpected_ban_list_content_is_an_error() {
+        for file in [
+            "",
+            "<html></html>",
+            "Securities in Ban:\n1\n",
+            "Securities in Ban:\nx,ABC\n",
+        ] {
+            assert!(ban_list_to_columns(file.as_bytes()).is_err(), "{file:?}");
+        }
     }
 
     #[test]

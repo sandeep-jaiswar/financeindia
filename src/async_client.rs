@@ -559,8 +559,8 @@ impl AsyncFinanceClient {
 
     fn get_fo_ban_list<'py>(&self, py: Python<'py>, date: String) -> PyResult<Bound<'py, PyAny>> {
         dispatch_async!(self, py, client, {
-            let csv_str = crate::derivatives::fo_sec_ban_csv(&client, &date).await?;
-            Python::with_gil(|py| crate::common::parse_csv_to_py(py, &csv_str))
+            let bytes = crate::derivatives::fo_sec_ban_csv(client, &date).await?;
+            Python::with_gil(|py| crate::common::parse_ban_list_to_py(py, &bytes))
         })
     }
 
